@@ -1,4 +1,4 @@
--- LOCKED DATABASE SCHEMA (version 5) -- bun:sqlite
+-- LOCKED DATABASE SCHEMA (version 6) -- bun:sqlite
 -- Applied idempotently at startup (src/schema.ts). Do not change without a migration (src/migrate.ts).
 -- v1 -> v2 (strategy rewrite: Donchian + VCEB spec, any Binance USDT asset):
 --   + bot_state       one account/position/regime state row per bot (replaces bot_asset_state)
@@ -11,6 +11,8 @@
 -- v4 -> v5 (paper trading):
 --   + paper_account   fake balances of MODE=test (never populated in a live database)
 --   + paper_orders    simulated resting stop orders of MODE=test (never populated in a live database)
+-- v5 -> v6 (all-in override):
+--   + bots.all_in     size each entry with the whole cash balance and stop at the Donchian lower band
 --   meta keys used: worker_last_cycle, last_processed_at, worker_error, schema_version,
 --   universe_max_assets, universe_updated_at, universe_updated_bar, universe_total_symbols,
 --   universe_eligible_symbols, universe_progress, universe_error.
@@ -54,6 +56,7 @@ CREATE TABLE IF NOT EXISTS bots (
   assets          TEXT    NOT NULL,     -- JSON array of symbols: the dynamic universe snapshot (plus a held symbol)
   initial_capital REAL    NOT NULL,     -- USDT capital base (changed by capital updates)
   cash            REAL    NOT NULL,     -- free USDT
+  all_in          INTEGER NOT NULL DEFAULT 0, -- 1 = create-time all-in override (whole cash, Donchian lower-band stop)
   status          TEXT    NOT NULL CHECK (status IN ('active','inactive')),
   pending_action  TEXT,                 -- JSON array of actions waiting for the trade to exit
   created_at      INTEGER NOT NULL,
@@ -144,4 +147,4 @@ CREATE TABLE IF NOT EXISTS paper_orders (
   created_at INTEGER NOT NULL
 ) WITHOUT ROWID;
 
-INSERT OR IGNORE INTO meta (key, value) VALUES ('schema_version', '5');
+INSERT OR IGNORE INTO meta (key, value) VALUES ('schema_version', '6');

@@ -97,12 +97,23 @@ export { rejectEntry }
  */
 export function sizeEntry(bot: BotRow, pend: NonNullable<BotState['pending']>, fill: number):
   { ok: true; notional: number; stop: number; hard: number; stopDist: number } | { ok: false; why: string } {
+  const slip = pend.slip ?? P.slip.mid
+  if (!(bot.cash > 0)) return { ok: false, why: 'no cash' }
+  // All-in override: the whole cash balance goes into the trade and the Donchian lower band is the stop.
+  // The risk-based budget, the position cap and the minimum notional are deliberately bypassed.
+  if (bot.all_in) {
+    const band = pend.donchianLow
+    if (band === undefined || !Number.isFinite(band) || band <= 0 || band >= fill)
+      return { ok: false, why: 'Donchian lower band is not a valid stop below the entry' }
+    const stopDist = (fill - band) + fill * slip * P.stopSlipMult
+    if (!(stopDist > 0)) return { ok: false, why: 'bad stop distance' }
+    return { ok: true, notional: bot.cash, stop: band, hard: band, stopDist }
+  }
   const atr = pend.atr!
   const stop = fill - P.A.stopAtr * atr
   const hard = fill - P.A.hardStopAtr * atr
-  const slip = pend.slip ?? P.slip.mid
   const stopDist = (fill - hard) + fill * slip * P.stopSlipMult
-  if (!(stopDist > 0) || !(bot.cash > 0)) return { ok: false, why: 'bad stop distance or no cash' }
+  if (!(stopDist > 0)) return { ok: false, why: 'bad stop distance' }
   const notional = Math.min((bot.cash * P.riskPerTrade * pend.riskMult! * fill) / stopDist, bot.cash * P.maxPositionFraction, bot.cash)
   if (!(notional >= P.minNotional)) return { ok: false, why: `notional ${notional.toFixed(2)} USDT below the ${P.minNotional} USDT minimum` }
   return { ok: true, notional, stop, hard, stopDist }
@@ -144,8 +155,10 @@ export function applyLiveEntry(bot: BotRow, st: BotState, fx: Fx, o: StepOpts, t
   const pend = st.pending!
   st.pending = null
   const fill = real.usdt / real.qty
-  const stop = fill - P.A.stopAtr * pend.atr!
-  const hard = fill - P.A.hardStopAtr * pend.atr!
+  const band = bot.all_in ? pend.donchianLow : undefined
+  const useBand = band !== undefined && Number.isFinite(band) && band > 0 && band < fill
+  const stop = useBand ? band : fill - P.A.stopAtr * pend.atr!
+  const hard = useBand ? band : fill - P.A.hardStopAtr * pend.atr!
   const slip = pend.slip ?? P.slip.mid
   const stopDist = (fill - hard) + fill * slip * P.stopSlipMult
   openPosition(bot, st, fx, o, t, pend, { fill, notional: real.usdt, qty: real.qty, fee: real.feeUsdt, stop, hard, stopDist, high: fill, close: fill, slip, orderRef: real.orderRef })
@@ -176,8 +189,12 @@ function manage(bot: BotRow, st: BotState, fx: Fx, o: StepOpts, i: number, t: nu
   const rNow = (c - pos.entryFill) / (pos.entryFill - pos.initialStop)
   const rHigh = (pos.highestHigh - pos.entryFill) / (pos.entryFill - pos.initialStop)
   if (Number.isFinite(rHigh)) pos.maxUnrealizedR = Math.max(pos.maxUnrealizedR, rHigh)
-  const trail = pos.highestClose - P.A.trailAtr * atr
-  if (Number.isFinite(trail)) pos.stop = Math.max(pos.stop, trail)
+  // All-in positions keep the Donchian lower band as their stop: the 3 ATR trail is much tighter and would
+  // replace it on the very first bar. Safety tightenings (kill switch, regime) still apply below.
+  if (!bot.all_in) {
+    const trail = pos.highestClose - P.A.trailAtr * atr
+    if (Number.isFinite(trail)) pos.stop = Math.max(pos.stop, trail)
+  }
   const resting = Math.max(pos.hardStop, pos.stop - P.A.restingTrailAtr * atr)
   if (Number.isFinite(resting) && resting > pos.restingStop) {
     pos.restingStop = resting
@@ -290,7 +307,7 @@ function scan(bot: BotRow, st: BotState, rows: Map<string, Row>, live: Row[], i:
   const rs = crossSection(new Map(live.map((r) => [r.symbol, r.relReturn])))
   const picks: Pick[] = []
   for (const r of live) {
-    const e = evaluateSymbol(r, rs.get(r.symbol) ?? 0.5, minScore, degraded)
+    const e = evaluateSymbol(r, rs.get(r.symbol) ?? 0.5, minScore, degraded, bot.all_in)
     blocked.push(...e.blocked)
     if (e.pick) picks.push(e.pick)
   }
@@ -299,7 +316,7 @@ function scan(bot: BotRow, st: BotState, rows: Map<string, Row>, live: Row[], i:
   for (const p of picks.slice(1)) blocked.push({ symbol: p.symbol, strategy: p.strategy, reason: 'slot_taken', detail: `${best!.symbol} ${M.strat(best!.strategy)} scored ${best!.score.toFixed(2)} vs ${p.score.toFixed(2)}` })
   if (best) {
     const riskMult = P.strategyMult[best.strategy] * reg.riskMult
-    st.pending = { kind: 'entry', symbol: best.symbol, strategy: best.strategy, queuedBar: i, score: best.score, atr: best.atr, stopAtr: best.stopAtr, riskMult, slip: best.slip }
+    st.pending = { kind: 'entry', symbol: best.symbol, strategy: best.strategy, queuedBar: i, score: best.score, atr: best.atr, stopAtr: best.stopAtr, riskMult, slip: best.slip, donchianLow: best.donchianLow }
     inc(st.counters, 'queuedA')
     fx.events.push({ ts: o.now, kind: 'entry_queued', symbol: best.symbol, detail: `${M.strat(best.strategy)} score ${best.score.toFixed(3)}` })
     const rank = picks.length > 1 ? `Best of ${picks.length} candidates` : 'Only candidate'

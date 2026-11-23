@@ -39,6 +39,24 @@ export function donchian(h: number[], n: number): number[] {
   return out
 }
 
+/** min(low[i-n..i-1]); current bar excluded. Mirror of `donchian` for the lower channel. */
+export function donchianLow(l: number[], n: number): number[] {
+  const out = nanArr(l.length)
+  const dq: number[] = []
+  let head = 0
+  for (let i = 0; i < l.length; i++) {
+    const add = i - 1
+    if (add >= 0) {
+      while (dq.length > head && l[dq[dq.length - 1]!]! >= l[add]!) dq.pop()
+      dq.push(add)
+    }
+    while (dq.length > head && dq[head]! < i - n) head++
+    if (i >= n) out[i] = l[dq[head]!]!
+    if (head > 256 && head * 2 > dq.length) { dq.splice(0, head); head = 0 }
+  }
+  return out
+}
+
 /** Rolling mean over the window ending at i (inclusive). */
 export function sma(x: number[], n: number): number[] {
   const out = nanArr(x.length)

@@ -44,7 +44,7 @@ export type BlockReason =
 export interface Blocked { symbol: string; strategy: Strat; reason: BlockReason; detail: string }
 export interface Pick {
   symbol: string; strategy: Strat; score: number; stopAtr: number; costInR: number; targetCostMultiple: number
-  atr: number; volumeUsdMedian: number; slip: number
+  atr: number; volumeUsdMedian: number; slip: number; donchianLow: number
 }
 
 const f2 = (x: number) => (Number.isFinite(x) ? x.toFixed(2) : 'n/a')
@@ -61,22 +61,28 @@ export interface CostMetrics {
 }
 
 /**
- * Cost gate inputs. `stopDistFrac` must match `sizeEntry()`: hardStopAtr × ATR + price × slip × stopSlipMult,
- * divided by price. ATR is in price units, so the division by close is required to make cost and risk comparable.
+ * Cost gate inputs. `stopDistFrac` must match `sizeEntry()`: the worst-case price risk plus
+ * price × slip × stopSlipMult, divided by price. The price risk is hardStopAtr × ATR normally, or the distance to
+ * `stopLevel` when the all-in override uses the Donchian lower band. ATR is in price units, so the division by
+ * close is required to make cost and risk comparable.
  */
-export function costMetrics(row: { symbol: string; close: number; atr14: number; volumeUsdMedian: number }): CostMetrics {
+export function costMetrics(
+  row: { symbol: string; close: number; atr14: number; volumeUsdMedian: number },
+  stopLevel?: number,
+): CostMetrics {
   const slip = slipFor(row.symbol, Number.isFinite(row.volumeUsdMedian) ? row.volumeUsdMedian : 0)
   const roundTrip = 2 * P.fee + slip * (1 + P.stopSlipMult)
-  const stopDistFrac = row.close > 0
-    ? (P.A.hardStopAtr * row.atr14 + row.close * slip * P.stopSlipMult) / row.close
-    : 0
+  const valid = row.close > 0 && Number.isFinite(row.close)
+  const band = stopLevel !== undefined && Number.isFinite(stopLevel) && stopLevel > 0 && stopLevel < row.close
+  const priceRisk = !valid ? 0 : band ? (row.close - stopLevel!) / row.close : (P.A.hardStopAtr * row.atr14) / row.close
+  const stopDistFrac = valid ? priceRisk + slip * P.stopSlipMult : 0
   const costInR = stopDistFrac > 0 ? roundTrip / stopDistFrac : Infinity
   const targetCostMultiple = Number.isFinite(costInR) && costInR > 0 ? 1 / costInR : 0
   return { slip, roundTrip, stopDistFrac, costInR, targetCostMultiple }
 }
 
 /** Best eligible strategy for one symbol (or none) plus every signal that a filter rejected. */
-export function evaluateSymbol(row: Row, rsPct: number, minScore: number, degraded: Record<Strat, boolean>): { pick: Pick | null; blocked: Blocked[] } {
+export function evaluateSymbol(row: Row, rsPct: number, minScore: number, degraded: Record<Strat, boolean>, allIn = false): { pick: Pick | null; blocked: Blocked[] } {
   const blocked: Blocked[] = []
   if (!row.signalA) return { pick: null, blocked }
   const score = scoreStrategy('A', row, rsPct)
@@ -89,7 +95,9 @@ export function evaluateSymbol(row: Row, rsPct: number, minScore: number, degrad
     return { pick: null, blocked }
   }
   const stopAtr = P.A.stopAtr
-  const { slip, costInR, targetCostMultiple } = costMetrics(row)
+  // All-in positions stop at the Donchian lower band, so that distance (not the ATR stop) is the R denominator.
+  const band = allIn && row.donchianLow40 > 0 && row.donchianLow40 < row.close ? row.donchianLow40 : undefined
+  const { slip, costInR, targetCostMultiple } = costMetrics(row, band)
   if (!(costInR <= P.maxCostInR)) {
     blocked.push({ symbol: row.symbol, strategy: 'A', reason: 'cost_gate', detail: `cost ${costInR.toFixed(4)}R > ${P.maxCostInR}R` })
     return { pick: null, blocked }
@@ -98,7 +106,7 @@ export function evaluateSymbol(row: Row, rsPct: number, minScore: number, degrad
     blocked.push({ symbol: row.symbol, strategy: 'A', reason: 'edge_gate', detail: `target/cost ${f2(targetCostMultiple)} < ${P.minTargetCostMultiple}` })
     return { pick: null, blocked }
   }
-  return { pick: { symbol: row.symbol, strategy: 'A', score, stopAtr, costInR, targetCostMultiple, atr: row.atr14, volumeUsdMedian: Number.isFinite(row.volumeUsdMedian) ? row.volumeUsdMedian : 0, slip }, blocked }
+  return { pick: { symbol: row.symbol, strategy: 'A', score, stopAtr, costInR, targetCostMultiple, atr: row.atr14, volumeUsdMedian: Number.isFinite(row.volumeUsdMedian) ? row.volumeUsdMedian : 0, slip, donchianLow: row.donchianLow40 }, blocked }
 }
 
 /** Slot ranking: sort by (-score, -volumeUsdMedian, symbol). */

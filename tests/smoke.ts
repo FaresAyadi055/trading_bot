@@ -82,6 +82,10 @@ ok('exact remainder accepted', (await call('POST', '/api/bots', { name: 'rest', 
 ok('status exposes mode', (await call('GET', '/api/status')).j.mode === 'test')
 for (const b of (await call('GET', '/api/bots')).j) if (b.name === 'rest') await call('DELETE', `/api/bots/${b.id}?when=now`)
 ok('delete', (await call('DELETE', `/api/bots/${c.j.id}?when=now`)).j.result === 'deleted')
+const ai = await call('POST', '/api/bots', { name: 'allin', capital: 100, allIn: true })
+ok('all-in override accepted and persisted', ai.s === 201 && ai.j.allIn === true)
+ok('all-in rejects a non-boolean flag', (await call('POST', '/api/bots', { capital: 100, allIn: 'yes' })).s === 400)
+await call('DELETE', `/api/bots/${ai.j.id}?when=now`)
 ok('bots left 0', (await call('GET', '/api/bots')).j.length === 0)
 await Bun.sleep(100)
 // The selected universe still references its candles (they are kept for the next bot / universe refresh).

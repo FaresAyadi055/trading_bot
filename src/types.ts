@@ -11,9 +11,9 @@ export interface Position {
   entryFill: number
   qty: number
   notional: number         // USDT spent (cost basis, fee included)
-  initialStop: number      // entry - 3.0 ATR14 (R denominator)
+  initialStop: number      // entry - 3.0 ATR14 (or the Donchian lower band in all-in mode)
   stop: number             // current trail stop (close-based trail exit level; never loosened)
-  hardStop: number         // entry - 3.5 ATR14, resting intrabar
+  hardStop: number         // entry - 3.5 ATR14 (Donchian lower band in all-in mode), resting intrabar
   restingStop: number      // max(hardStop, stop - 0.75 ATR), the level resting on Binance
   stopOrderId?: string | null
   stopOrderPlaced?: number // stop price of the order currently resting on the exchange
@@ -33,6 +33,8 @@ export interface PendingOrder {
   queuedBar: number        // absolute 4h bar index of the decision bar
   // entry only (frozen at the signal bar)
   score?: number; atr?: number; stopAtr?: number; riskMult?: number; slip?: number
+  /** All-in override only: Donchian lower band at the signal bar, used as the stop level. */
+  donchianLow?: number
 }
 
 export interface RegimeRec { state: 0 | 1 | 2; pending: number | null; count: number }
@@ -71,6 +73,8 @@ export interface BotRow {
   assets: Symbol[]                          // snapshot of the dynamic universe (plus a held symbol)
   initial_capital: number
   cash: number
+  /** Create-time override: size every entry with the entire cash balance and stop at the Donchian lower band. */
+  all_in: boolean
   status: 'active' | 'inactive'
   pending_action: PendingAction[]
   created_at: number

@@ -27,7 +27,7 @@ function when(v: unknown, issues: Issue[]): When | undefined {
   return v as When
 }
 
-export interface CreateInput { name?: string; capital: number; active?: boolean }
+export interface CreateInput { name?: string; capital: number; active?: boolean; allIn?: boolean }
 export function parseCreate(b: unknown): CreateInput {
   const issues: Issue[] = []
   if (!isObj(b)) return invalid([{ path: '', message: 'body must be a JSON object' }])
@@ -35,6 +35,7 @@ export function parseCreate(b: unknown): CreateInput {
   if (b.name !== undefined) out.name = name(b.name, issues)
   if (b.capital === undefined) issues.push({ path: 'capital', message: 'required' }); else out.capital = capital(b.capital, issues)
   if (b.active !== undefined) { if (typeof b.active !== 'boolean') issues.push({ path: 'active', message: 'must be a boolean' }); else out.active = b.active }
+  if (b.allIn !== undefined) { if (typeof b.allIn !== 'boolean') issues.push({ path: 'allIn', message: 'must be a boolean' }); else out.allIn = b.allIn }
   if (issues.length) invalid(issues)
   return out as CreateInput
 }

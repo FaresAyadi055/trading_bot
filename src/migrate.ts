@@ -5,13 +5,14 @@ import { newBotState, newDay } from './engine'
 import { barIndex } from './time'
 import type { BotState, Position } from './types'
 
-export const SCHEMA_VERSION = 5
+export const SCHEMA_VERSION = 6
 
 export function migrate(db: Database, from: number): void {
   if (from < 2) v1ToV2(db)
   if (from < 3) v2ToV3(db)
   if (from < 4) v3ToV4(db)
   if (from < 5) v4ToV5(db)
+  if (from < 6) v5ToV6(db)
   db.query("INSERT INTO meta(key,value) VALUES('schema_version',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value").run(String(SCHEMA_VERSION))
 }
 
@@ -110,3 +111,9 @@ function v3ToV4(db: Database) {
  * the paper account is only ever seeded/read when MODE=test opens its own copy under `data-test/`.
  */
 function v4ToV5(_db: Database) {}
+
+/** v6 (all-in override): a create-time flag per bot; existing bots keep the default risk-based sizing. */
+function v5ToV6(db: Database) {
+  const has = db.query("SELECT 1 FROM pragma_table_info('bots') WHERE name='all_in'").get()
+  if (!has) db.exec('ALTER TABLE bots ADD COLUMN all_in INTEGER NOT NULL DEFAULT 0')
+}

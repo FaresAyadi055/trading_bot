@@ -1,4 +1,4 @@
-# AGENTS.md — project status, architecture and remaining tasks (Donchian-only, schema v5)
+# AGENTS.md — project status, architecture and remaining tasks (Donchian-only, schema v6)
 
 Read `README.md` first. Strategy + universe source of truth: `bot/BOT_SPEC.md` (Donchian-40 / EMA200, locked
 configuration). Keep this file current when you change anything.
@@ -33,7 +33,7 @@ bun run tunnel           # standalone tunnel (the app starts it automatically wh
 | Engine | `src/engine.ts` | `stepBot`: pipeline (regime → pause/cooldown → pending order at the open → manage position → scan → bookkeeping). Sizing with the worst-case stop distance (hard stop + 5× stop slippage), 30% position cap, fees, R accounting, protections, resting-stop ratchet, stagnation exit, time stop. Pure function of (bot, state, rows). Two paths: **simulated** (unit tests) and `live` (`StepOpts.live`): the engine only decides; `applyLiveEntry` / `closePosition(..., real fill)` book what `live.ts` actually got from the exchange. |
 | Bot service | `src/bots.ts`, `src/validate.ts` | Create/edit/activate/deactivate/delete, wait-for-exit pending actions, views, JSON export, `neededSymbols()`, universe→bot snapshot sync, GC; hand-written request validation. Assets are no longer user-editable. |
 | Notifications | `src/messages.ts`, `src/summary.ts`, `src/notify.ts` | Messages are composed when the event happens and written to the `notifications` outbox in the same transaction as the bar; `flushNotifications` delivers and deletes them. Daily summary builder. |
-| Schema | `schema.sql`, `src/schema.ts`, `src/migrate.ts` | Locked schema v5 (`universe` table, new position fields, `paper_account` / `paper_orders`), applied idempotently; v1–v4 databases are upgraded in place. |
+| Schema | `schema.sql`, `src/schema.ts`, `src/migrate.ts` | Locked schema v6 (`universe`, paper tables, `bots.all_in`), applied idempotently; v1–v5 databases are upgraded in place. |
 | Dashboard | `public/index.html` | Vanilla client-side rendering; Bearer token in localStorage; LIVE/TEST badge, dynamic-universe panel (selection, max size, refresh), capital panel (`/api/capital`), live prices fetched directly from Binance. No manual asset picker. |
 
 Recovery: all state is in SQLite (WAL). Every processed bar commits bot cash + `bot_state` + transactions + events +

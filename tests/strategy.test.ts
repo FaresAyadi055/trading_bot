@@ -4,7 +4,7 @@ import type { Row } from '../src/features'
 
 const row = (over: Partial<Row> = {}): Row => ({
   symbol: 'BTCUSDT', t: 0, open: 100, high: 101, low: 99, close: 100, volume: 1,
-  ema200: 90, atr14: 1, donchian40: 95, volRatio: 2, persistenceEr: 0.8, relReturn: 0.1,
+  ema200: 90, atr14: 1, donchian40: 95, donchianLow40: 80, volRatio: 2, persistenceEr: 0.8, relReturn: 0.1,
   atrPctPctl: 0.9, volumeUsdMedian: 500_000_000, dataOk: true, signalA: true, ...over,
 })
 
@@ -34,6 +34,17 @@ test('cost gate: normal-volatility breakouts still pass', () => {
   expect(blocked).toEqual([])
   expect(pick).not.toBeNull()
   expect(pick!.costInR).toBeLessThan(0.1)
+})
+
+test('cost gate: all-in measures risk against the Donchian lower band, matching its stop', () => {
+  // 20% to the band + 5 x 0.05% stop slippage = 20.25% of price; the same 0.5% round trip is now ~2.5% of R.
+  const m = costMetrics(row(), 80)
+  expect(m.stopDistFrac).toBeCloseTo(0.2025, 10)
+  expect(m.costInR).toBeCloseTo(0.005 / 0.2025, 10)
+  // A low-volatility breakout that the ATR-based gate rejects passes once the band is the stop.
+  const low = row({ atr14: 0.3 })
+  expect(evaluateSymbol(low, 0.9, 0.4, { A: false }).pick).toBeNull()
+  expect(evaluateSymbol(low, 0.9, 0.4, { A: false }, true).pick).not.toBeNull()
 })
 
 test('cost gate: a zero/negative price fails closed', () => {

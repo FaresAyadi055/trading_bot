@@ -6,7 +6,7 @@ import type { Candle } from './types'
 /** All indicators + signals for one symbol, index-aligned with its candle window. */
 export interface Series {
   t: number[]; o: number[]; h: number[]; l: number[]; c: number[]; v: number[]
-  ema200: number[]; atr14: number[]; donchian40: number[]
+  ema200: number[]; atr14: number[]; donchian40: number[]; donchianLow40: number[]
   volSma20: number[]; volRatio: number[]
   persistenceEr: number[]; relReturn: number[]; atrPctPctl: number[]; volumeUsdMedian: number[]
   dataOk: Uint8Array; signalA: Uint8Array
@@ -17,7 +17,7 @@ export interface Series {
 export interface Row {
   symbol: string; t: number
   open: number; high: number; low: number; close: number; volume: number
-  ema200: number; atr14: number; donchian40: number; volRatio: number
+  ema200: number; atr14: number; donchian40: number; donchianLow40: number; volRatio: number
   persistenceEr: number; relReturn: number
   atrPctPctl: number; volumeUsdMedian: number
   dataOk: boolean; signalA: boolean
@@ -33,6 +33,7 @@ export function buildSeries(candles: Candle[]): Series {
   const ema200 = ind.ema(c, P.A.ema, P.A.emaMinPeriods)
   const atr14 = ind.atr(h, l, c, 14)
   const donchian40 = ind.donchian(h, P.A.donchian)
+  const donchianLow40 = ind.donchianLow(l, P.A.donchian)
   const volSma20 = ind.sma(v, 20)
   const volRatio = v.map((x, i) => x / volSma20[i]!)
 
@@ -43,7 +44,7 @@ export function buildSeries(candles: Candle[]): Series {
 
   const dataOk = new Uint8Array(n), signalA = new Uint8Array(n)
   for (let i = 0; i < n; i++) {
-    const finite = [ema200[i], atr14[i], donchian40[i], volSma20[i], volRatio[i], persistenceEr[i], relReturn[i]]
+    const finite = [ema200[i], atr14[i], donchian40[i], donchianLow40[i], volSma20[i], volRatio[i], persistenceEr[i], relReturn[i]]
       .every((x) => Number.isFinite(x))
     // contiguity: t, t-1 exactly 4h apart and the bar before that present (spec §3)
     const contiguous = i >= 2 && t[i]! - t[i - 1]! === BAR_MS && t[i]! - t[i - 2]! === 2 * BAR_MS
@@ -57,7 +58,7 @@ export function buildSeries(candles: Candle[]): Series {
     signalA[i] = Number(cl > ema200[i]! && cl > level && volumeOk && extensionOk)
   }
   return {
-    t, o, h, l, c, v, ema200, atr14, donchian40, volSma20, volRatio,
+    t, o, h, l, c, v, ema200, atr14, donchian40, donchianLow40, volSma20, volRatio,
     persistenceEr, relReturn, atrPctPctl, volumeUsdMedian, dataOk, signalA,
     idx: new Map(t.map((ti, i) => [ti, i])),
   }
@@ -66,7 +67,7 @@ export function buildSeries(candles: Candle[]): Series {
 export function rowAt(symbol: string, S: Series, i: number): Row {
   return {
     symbol, t: S.t[i]!, open: S.o[i]!, high: S.h[i]!, low: S.l[i]!, close: S.c[i]!, volume: S.v[i]!,
-    ema200: S.ema200[i]!, atr14: S.atr14[i]!, donchian40: S.donchian40[i]!, volRatio: S.volRatio[i]!,
+    ema200: S.ema200[i]!, atr14: S.atr14[i]!, donchian40: S.donchian40[i]!, donchianLow40: S.donchianLow40[i]!, volRatio: S.volRatio[i]!,
     persistenceEr: S.persistenceEr[i]!, relReturn: S.relReturn[i]!,
     atrPctPctl: S.atrPctPctl[i]!, volumeUsdMedian: S.volumeUsdMedian[i]!,
     dataOk: S.dataOk[i] === 1, signalA: S.signalA[i] === 1,

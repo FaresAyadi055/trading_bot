@@ -96,6 +96,10 @@ shows actual capital, allocated, unallocated, USDT free / locked, drift warnings
 also has **+ add test capital** to credit fake USDT. Per bot: equity / P/L, position and strategy, regime and
 protections, analytics and the transaction log.
 
+**All-in override** (create-bot checkbox): every entry uses the bot's entire cash balance and the stop-loss sits at
+the Donchian lower band. It deliberately bypasses the 0.75% risk budget, the 30% position cap and the $10 minimum
+notional, so it is only sensible for capital that is meant to be fully exposed.
+
 ## Security
 - Plaintext API traffic from public addresses is refused (`FORCE_HTTPS`) and page requests redirect to HTTPS.
   Loopback and private LAN addresses (for example `http://raspberrypi.local:3000`) are exempt. Forwarded headers are
@@ -167,5 +171,5 @@ credentials are absent. `MODE=test` never reads `BINANCE_API_KEY` / `BINANCE_API
   position stays managed (the sell is retried automatically).
 
 ## Documentation
-`AGENT.md` architecture and remaining tasks · `schema.sql` locked DB schema (v5) · `openapi.yml` HTTP API ·
+`AGENT.md` architecture and remaining tasks · `schema.sql` locked DB schema (v6) · `openapi.yml` HTTP API ·
 `bot/BOT_SPEC.md` strategy and universe specification.

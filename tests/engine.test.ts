@@ -30,7 +30,8 @@ beforeAll(async () => {
   m = {
     bots: await import('../src/bots'), runner: await import('../src/runner'), db: (await import('../src/db')).db,
     ind: await import('../src/indicators'), strat: await import('../src/strategy'), v: await import('../src/validate'),
-    sym: await import('../src/symbols'), feat: await import('../src/features'),
+    sym: await import('../src/symbols'), feat: await import('../src/features'), engine: await import('../src/engine'),
+    types: await import('../src/types'),
   }
 })
 
@@ -82,6 +83,8 @@ test('validation: hand-written parsing, capital and universe config', () => {
   const c = m.v.parseCreate({ name: '  my bot  ', capital: 100 })
   expect(c.name).toBe('my bot')
   expect(c.capital).toBe(100)
+  expect(m.v.parseCreate({ capital: 100, allIn: true }).allIn).toBe(true)
+  expect(() => m.v.parseCreate({ capital: 100, allIn: 'yes' })).toThrow()
   const e = (() => { try { m.v.parseCreate({ capital: -1 }) } catch (x) { return x } })() as any
   expect(e.status).toBe(400)
   expect(e.issues.length).toBeGreaterThanOrEqual(1)
@@ -89,6 +92,51 @@ test('validation: hand-written parsing, capital and universe config', () => {
   expect(() => m.v.parseUniverseConfig({ maxAssets: 0 })).toThrow()
   expect(m.v.parseWhen(undefined)).toBe('after_exit')
   expect(() => m.v.parseWhen('later')).toThrow()
+})
+
+test('all-in override: whole cash balance, Donchian lower-band stop, persisted flag', () => {
+  select(['BTCUSDT'])
+  const bot = m.bots.createBot({ name: 'ai', capital: 100, allIn: true })
+  expect(bot.all_in).toBe(true)
+  expect(m.bots.getBot(bot.id)!.all_in).toBe(true)
+  const pend: any = { kind: 'entry', symbol: 'BTCUSDT', strategy: 'A', queuedBar: 1, atr: 1, stopAtr: 3, riskMult: 1, slip: 0.0005, donchianLow: 80 }
+  const z = m.engine.sizeEntry(bot, pend, 100)
+  expect(z.ok).toBe(true)
+  if (!z.ok) return
+  expect(z.notional).toBe(100) // entire cash, not the risk budget or the 30% cap
+  expect(z.stop).toBe(80)
+  expect(z.hard).toBe(80)
+  expect(z.stopDist).toBeCloseTo(20 + 100 * 0.0005 * 5, 10)
+
+  // an invalid band is refused instead of guessing a stop
+  expect(m.engine.sizeEntry(bot, { ...pend, donchianLow: 101 }, 100).ok).toBe(false)
+  expect(m.engine.sizeEntry(bot, { ...pend, donchianLow: undefined }, 100).ok).toBe(false)
+
+  // the flag is opt-in: a normal bot keeps the risk budget (100 USDT cash -> 20 USDT here)
+  const normal = m.bots.createBot({ name: 'n', capital: 100 })
+  expect(normal.all_in).toBe(false)
+  const n = m.engine.sizeEntry(normal, { ...pend, donchianLow: undefined }, 100)
+  expect(n.ok).toBe(true)
+  if (n.ok) expect(n.notional).toBeCloseTo(20, 10)
+})
+
+test('all-in positions keep the Donchian lower band stop instead of ratcheting to the ATR trail', () => {
+  const bot: any = { id: 'ai2', name: 'ai2', assets: ['BTCUSDT'], initial_capital: 100, cash: 0, all_in: true, status: 'active', pending_action: [] }
+  const st = m.engine.newBotState(0)
+  st.position = {
+    symbol: 'BTCUSDT', strategy: 'A', entryTs: END, entryFill: 100, qty: 1, notional: 100,
+    initialStop: 80, stop: 80, hardStop: 80, restingStop: 80, highestClose: 100, highestHigh: 100,
+    ratcheted: false, barsHeld: 1, riskUsdt: 20, maxUnrealizedR: 0, slip: 0.001,
+  }
+  const row = {
+    symbol: 'BTCUSDT', t: END, open: 100, high: 102, low: 99, close: 101, volume: 1, ema200: 90, atr14: 1,
+    donchian40: 95, donchianLow40: 80, volRatio: 2, persistenceEr: 0.8, relReturn: 0.1, atrPctPctl: 0.5,
+    volumeUsdMedian: 1e9, dataOk: true, signalA: false,
+  }
+  const fx = m.types.newFx()
+  m.engine.stepBot(bot, st, new Map([['BTCUSDT', row]]), END, fx, { now: Date.now(), fresh: true })
+  expect(st.position!.stop).toBe(80) // the 3 ATR trail would have raised it to 98
+  expect(st.position!.restingStop).toBe(80)
 })
 
 test('symbols: unknown pairs are rejected, valid ones accepted', async () => {
@@ -209,11 +257,11 @@ test('blocked trades: cooldown and the score filter are reported once, with stra
   const { stepBot, newBotState } = await import('../src/engine')
   const { newFx } = await import('../src/types')
   const row = (symbol: string, o: any = {}) => ({
-    symbol, t: END, open: 100, high: 105, low: 99, close: 104, volume: 500, ema200: 90, atr14: 2, donchian40: 102,
+    symbol, t: END, open: 100, high: 105, low: 99, close: 104, volume: 500, ema200: 90, atr14: 2, donchian40: 102, donchianLow40: 98,
     volRatio: 1.3, persistenceEr: 0.2, relReturn: 0.1, atrPctPctl: 0.5, volumeUsdMedian: 1e9,
     dataOk: true, signalA: false, ...o,
   })
-  const bot: any = { id: 'bb', name: 'blk', assets: ['XUSDT'], initial_capital: 1000, cash: 1000, status: 'active', pending_action: [] }
+  const bot: any = { id: 'bb', name: 'blk', assets: ['XUSDT'], initial_capital: 1000, cash: 1000, all_in: false, status: 'active', pending_action: [] }
   // 1. cooldown blocks a Donchian signal
   let st = newBotState(1000); st.cooldown = 5
   let fx = newFx()
