@@ -49,6 +49,32 @@ export interface Pick {
 
 const f2 = (x: number) => (Number.isFinite(x) ? x.toFixed(2) : 'n/a')
 
+export interface CostMetrics {
+  slip: number
+  /** Round-trip fee + entry/exit slippage as a fraction of notional. */
+  roundTrip: number
+  /** Worst-case stop distance as a fraction of price (hard stop + stop slippage). */
+  stopDistFrac: number
+  /** Round-trip cost as a fraction of the budgeted risk (R). */
+  costInR: number
+  targetCostMultiple: number
+}
+
+/**
+ * Cost gate inputs. `stopDistFrac` must match `sizeEntry()`: hardStopAtr × ATR + price × slip × stopSlipMult,
+ * divided by price. ATR is in price units, so the division by close is required to make cost and risk comparable.
+ */
+export function costMetrics(row: { symbol: string; close: number; atr14: number; volumeUsdMedian: number }): CostMetrics {
+  const slip = slipFor(row.symbol, Number.isFinite(row.volumeUsdMedian) ? row.volumeUsdMedian : 0)
+  const roundTrip = 2 * P.fee + slip * (1 + P.stopSlipMult)
+  const stopDistFrac = row.close > 0
+    ? (P.A.hardStopAtr * row.atr14 + row.close * slip * P.stopSlipMult) / row.close
+    : 0
+  const costInR = stopDistFrac > 0 ? roundTrip / stopDistFrac : Infinity
+  const targetCostMultiple = Number.isFinite(costInR) && costInR > 0 ? 1 / costInR : 0
+  return { slip, roundTrip, stopDistFrac, costInR, targetCostMultiple }
+}
+
 /** Best eligible strategy for one symbol (or none) plus every signal that a filter rejected. */
 export function evaluateSymbol(row: Row, rsPct: number, minScore: number, degraded: Record<Strat, boolean>): { pick: Pick | null; blocked: Blocked[] } {
   const blocked: Blocked[] = []
@@ -63,10 +89,7 @@ export function evaluateSymbol(row: Row, rsPct: number, minScore: number, degrad
     return { pick: null, blocked }
   }
   const stopAtr = P.A.stopAtr
-  const slip = slipFor(row.symbol, Number.isFinite(row.volumeUsdMedian) ? row.volumeUsdMedian : 0)
-  const roundTrip = 2 * P.fee + slip * (1 + P.stopSlipMult)
-  const costInR = roundTrip / stopAtr
-  const targetCostMultiple = 1 / costInR
+  const { slip, costInR, targetCostMultiple } = costMetrics(row)
   if (!(costInR <= P.maxCostInR)) {
     blocked.push({ symbol: row.symbol, strategy: 'A', reason: 'cost_gate', detail: `cost ${costInR.toFixed(4)}R > ${P.maxCostInR}R` })
     return { pick: null, blocked }

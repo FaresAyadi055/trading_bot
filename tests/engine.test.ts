@@ -15,11 +15,12 @@ function candles(n: number, crashAt: number, seed = 0) {
   const T0 = END - (n - 1) * BAR
   for (let i = 0; i < n; i++) {
     const noise = Math.sin(i * 1.7 + seed) * 0.3
-    const drift = i < crashAt ? 0.004 : -0.03
+    // 1.5% drift gives a ~1.7% ATR (realistic for a liquid 4h pair) while keeping the trend clean enough to score.
+    const drift = i < crashAt ? 0.015 : -0.03
     const o = p
     p = Math.max(1, p * (1 + drift + noise * 0.01))
     const c = p
-    out.push({ t: T0 + i * BAR, o, h: Math.max(o, c) * 1.003, l: Math.min(o, c) * 0.997, c, v: i % 5 === 0 ? 300 : 100 })
+    out.push({ t: T0 + i * BAR, o, h: Math.max(o, c) * 1.003, l: Math.min(o, c) * 0.997, c, v: i % 5 === 0 ? 3_000_000 : 1_000_000 })
   }
   return out
 }
@@ -191,12 +192,13 @@ test('daily summary: built after the 20:00 bar, resets the day accumulator', asy
   const st = newBotState(100)
   st.day.lines.push('08:00 BUY X'); st.day.blocked.cooldown = 2; st.day.signals.A = 3
   const rows = new Map([['DDDUSDT', m.feat.rowAt('DDDUSDT', S, 29)]])
+  const { P } = await import('../src/params')
   const text = buildDailySummary(bot, st, rows, () => S, t, () => 1)
   expect(text).toContain('DAILY SUMMARY')
   expect(text).toContain('08:00 BUY X')
   expect(text).toContain('cooldown 2')
   expect(text).toContain('Universe filter')
-  expect(text).toContain('selected 1/50')
+  expect(text).toContain(`selected 1/${P.universe.maxDefault}`)
   expect(text).toContain('full asset list on the dashboard')
   expect(text).toContain('Market (24h)')
   expect(st.day.lines.length).toBe(0)
@@ -208,7 +210,7 @@ test('blocked trades: cooldown and the score filter are reported once, with stra
   const { newFx } = await import('../src/types')
   const row = (symbol: string, o: any = {}) => ({
     symbol, t: END, open: 100, high: 105, low: 99, close: 104, volume: 500, ema200: 90, atr14: 2, donchian40: 102,
-    volRatio: 1.3, persistenceEr: 0.2, relReturn: 0.1, atrPctPctl: 0.5, volumeUsdMedian: 1e6,
+    volRatio: 1.3, persistenceEr: 0.2, relReturn: 0.1, atrPctPctl: 0.5, volumeUsdMedian: 1e9,
     dataOk: true, signalA: false, ...o,
   })
   const bot: any = { id: 'bb', name: 'blk', assets: ['XUSDT'], initial_capital: 1000, cash: 1000, status: 'active', pending_action: [] }

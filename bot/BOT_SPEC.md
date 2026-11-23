@@ -1,3 +1,4 @@
+# binance spot tradign bot design 
 ## Donchian parameters 4H:
 | element | suggested | reason |
 |---|---|---|
@@ -31,21 +32,16 @@ These filters select assets where this specific setup has structural reasons to 
 | # | filter | condition | why |
 |---|---|---|---|
 | 1 | **Eligibility** | status TRADING, quote = USDT, spot allowed, no monitoring/seed tag, not a stablecoin, leveraged token, or wrapped/pegged asset (WBTC, WBETH, etc.) | Pegged and leveraged assets have no real breakouts and distort rankings |
-| 2 | **History** | at least 450 contiguous 4h bars (about 75 days), no gaps | Matches `dataOk` at 400 bars, plus a buffer for the Donchian-40 and ATR warmup |
-| 3 | **Liquidity** | median daily quote volume (7d) of at least $15-25M, and the 7d/30d volume ratio above 0.5 | Median resists one-day spikes, and the ratio screens out coins whose interest is dying |
-| 4 | **Spread** | median spread of at most 5-8 bps (sampled from book ticker snapshots) | Spread is paid on entry and again on exit, and a 2.5x stop slip magnifies it |
-| 5 | **Depth** | at least about 10x your intended position within 0.5% of mid, on both sides | Your entry and stop fills must not move the price |
-| 6 | **Volatility floor** | median ATR14/close (4h, last 30d) at least 1.2%, and `round-trip cost / (3 × ATR%) ≤ 10%` | A 3 ATR stop on a 0.6% ATR coin means costs eat the edge. This test uses your own cost model |
-| 7 | **Volatility ceiling** | median ATR% at most 6% | Above this, 3 ATR stops are enormous, position sizes shrink, and gap risk dominates |
-| 8 | **Trendiness** | Kaufman efficiency ratio over 120 bars (net move / sum of absolute moves) above the universe median, or the fraction of the last 180 bars with close above EMA200 between 25% and 85% | Prefers assets that trend in legs and avoids pure chop. The upper bound drops assets in a one-way melt-up that may be exhausted |
-| 9 | **Range structure** | at least 1 Donchian-40 breakout (even a failed one) in the last 90 days, and the current close within 15% of the 40-bar high | Keeps assets that are near a trigger, so the scan covers candidates rather than dead names |
-| 10 | **Overextension** | exclude if the 7d return exceeds +40%, or the close is more than 6 ATR above EMA200 | A breakout after a parabolic run is usually an exhaustion trap |
-| 11 | **Ranking and cap** | rank survivors by 7d median quote volume, keep the top 40-60 | A manageable scan with the best fills |
-| 12 | **Hysteresis** | add at rank ≤ 50, remove only at rank > 80 or when a hard filter (1-5) fails | Prevents boundary flapping |
+| 2 | **Liquidity** | 24h quote volume ≥ $10M | filtering low volume markets |
+| 3 | **History** | at least 450 contiguous 4h bars (about 75 days), no gaps | Matches `dataOk` at 400 bars, plus a buffer for the Donchian-40 and ATR warmup |
 
-> **Implemented subset (decision, Nov 2026).** The bot ships with three layers only: **eligibility** (row 1),
-> **24h quote volume ≥ $10M**, and **≥450 contiguous 4h bars** (row 2). Survivors are ranked by 24h quote volume and
-> capped at `universe_max_assets`. Rows 3-12 are kept as design reference for a possible future expansion.
+
+## filtering results:
+### layer 1: 3750 => 516 assets
+### layer 2: 516 => 40 ~ 30 assets
+### layer 3: removes 2 ~ 4 assets
+### daily universe size: 25 ~ 40 assets
+
 
 **Notes**
 - **Use structural properties, not strategy results.** Don't select pairs by how well this strategy backtested on them, since that is in-sample selection and will overfit. Filters 6-8 are properties of the price series, not of the strategy's P&L.

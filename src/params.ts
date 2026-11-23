@@ -68,8 +68,9 @@ export const P = {
   degradeWindow: 12, degradeMinSumR: -6.0, degradeBars: 180,
   kill: { pctlMin: 0.99, rNowMin: 0.5, tightenAtr: 1.5 },
 
-  /** Cost gate only; the old fixed stop-band gate is gone (the stop is always exactly 3 ATR). */
+  /** Cost gate: round-trip cost (fees + 5x stop slippage) must be ≤ this fraction of the worst-case stop distance (R). */
   maxCostInR: 0.15,
+  /** Edge gate: 1R target divided by the round-trip cost must be at least this multiple. */
   minTargetCostMultiple: 4.0,
 
   // ---- dynamic universe filter (refreshed every 6 closed 4h bars = 24h) ----
