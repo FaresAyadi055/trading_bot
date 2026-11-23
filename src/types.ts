@@ -73,7 +73,7 @@ export interface BotRow {
   assets: Symbol[]                          // snapshot of the dynamic universe (plus a held symbol)
   initial_capital: number
   cash: number
-  /** Create-time override: size every entry with the entire cash balance and stop at the Donchian lower band. */
+  /** Create-time override: whole cash per entry, Donchian lower-band stop, 3 ATR trail once net-profitable. */
   all_in: boolean
   status: 'active' | 'inactive'
   pending_action: PendingAction[]

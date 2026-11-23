@@ -97,8 +97,9 @@ also has **+ add test capital** to credit fake USDT. Per bot: equity / P/L, posi
 protections, analytics and the transaction log.
 
 **All-in override** (create-bot checkbox): every entry uses the bot's entire cash balance and the stop-loss sits at
-the Donchian lower band. It deliberately bypasses the 0.75% risk budget, the 30% position cap and the $10 minimum
-notional, so it is only sensible for capital that is meant to be fully exposed.
+the Donchian lower band. Once the trade is net-profitable (entry + both fees + stop slippage) the stop switches to a
+3 ATR trail that never falls below breakeven. It deliberately bypasses the 0.75% risk budget, the 30% position cap and
+the $10 minimum notional, so it is only sensible for capital that is meant to be fully exposed.
 
 ## Security
 - Plaintext API traffic from public addresses is refused (`FORCE_HTTPS`) and page requests redirect to HTTPS.

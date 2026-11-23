@@ -189,13 +189,19 @@ function manage(bot: BotRow, st: BotState, fx: Fx, o: StepOpts, i: number, t: nu
   const rNow = (c - pos.entryFill) / (pos.entryFill - pos.initialStop)
   const rHigh = (pos.highestHigh - pos.entryFill) / (pos.entryFill - pos.initialStop)
   if (Number.isFinite(rHigh)) pos.maxUnrealizedR = Math.max(pos.maxUnrealizedR, rHigh)
-  // All-in positions keep the Donchian lower band as their stop: the 3 ATR trail is much tighter and would
-  // replace it on the very first bar. Safety tightenings (kill switch, regime) still apply below.
+  // All-in positions keep the Donchian lower band as their stop until the trade is net-profitable (entry, both
+  // fees and stop slippage). From then on a 3 ATR trail ratchets the stop and never falls below breakeven, so a
+  // winner cannot turn into a loser. Before that point the ATR trail would tighten the stop far too early.
+  const breakeven = bot.all_in ? pos.entryFill * (1 + 2 * P.fee) / (1 - pos.slip * P.stopSlipMult) : 0
+  const trailActive = bot.all_in && pos.highestClose > breakeven
   if (!bot.all_in) {
     const trail = pos.highestClose - P.A.trailAtr * atr
     if (Number.isFinite(trail)) pos.stop = Math.max(pos.stop, trail)
+  } else if (trailActive) {
+    const trail = Math.max(breakeven, pos.highestClose - P.A.trailAtr * atr)
+    if (Number.isFinite(trail)) pos.stop = Math.max(pos.stop, trail)
   }
-  const resting = Math.max(pos.hardStop, pos.stop - P.A.restingTrailAtr * atr)
+  const resting = Math.max(pos.hardStop, pos.stop - P.A.restingTrailAtr * atr, trailActive ? breakeven : 0)
   if (Number.isFinite(resting) && resting > pos.restingStop) {
     pos.restingStop = resting
     pos.ratcheted = pos.restingStop > pos.hardStop

@@ -66,7 +66,7 @@ components:
         name: { type: string }
         assets: { type: array, items: { $ref: '#/components/schemas/Symbol' }, description: snapshot of the global selected universe plus any held/pending symbol }
         status: { type: string, enum: [active, inactive] }
-        allIn: { type: boolean, description: 'create-time override: whole cash balance per entry, stop at the Donchian lower band' }
+        allIn: { type: boolean, description: 'create-time override: whole cash balance per entry, Donchian lower-band stop, 3 ATR trail once net-profitable' }
         initialCapital: { type: number, description: USDT capital base }
         cash: { type: number }
         equity: { type: number, description: cash + open position marked at the last stored close }
@@ -308,7 +308,7 @@ paths:
                 name: { type: string, maxLength: 60 }
                 capital: { type: number, exclusiveMinimum: 0, description: USDT }
                 active: { type: boolean, default: true }
-                allIn: { type: boolean, default: false, description: 'size every entry with the whole cash balance and stop at the Donchian lower band' }
+                allIn: { type: boolean, default: false, description: 'size every entry with the whole cash balance; Donchian lower-band stop that trails at 3 ATR (breakeven floor) once net-profitable' }
       responses:
         '201': { description: Created, content: { application/json: { schema: { $ref: '#/components/schemas/Bot' } } } }
         '400': { $ref: '#/components/responses/Invalid' }

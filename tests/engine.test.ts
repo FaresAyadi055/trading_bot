@@ -120,7 +120,7 @@ test('all-in override: whole cash balance, Donchian lower-band stop, persisted f
   if (n.ok) expect(n.notional).toBeCloseTo(20, 10)
 })
 
-test('all-in positions keep the Donchian lower band stop instead of ratcheting to the ATR trail', () => {
+test('all-in keeps the band stop while unprofitable, then trails at breakeven and 3 ATR once profitable', () => {
   const bot: any = { id: 'ai2', name: 'ai2', assets: ['BTCUSDT'], initial_capital: 100, cash: 0, all_in: true, status: 'active', pending_action: [] }
   const st = m.engine.newBotState(0)
   st.position = {
@@ -128,15 +128,25 @@ test('all-in positions keep the Donchian lower band stop instead of ratcheting t
     initialStop: 80, stop: 80, hardStop: 80, restingStop: 80, highestClose: 100, highestHigh: 100,
     ratcheted: false, barsHeld: 1, riskUsdt: 20, maxUnrealizedR: 0, slip: 0.001,
   }
-  const row = {
-    symbol: 'BTCUSDT', t: END, open: 100, high: 102, low: 99, close: 101, volume: 1, ema200: 90, atr14: 1,
+  const bar = (close: number, high: number, low: number) => ({
+    symbol: 'BTCUSDT', t: END, open: close, high, low, close, volume: 1, ema200: 90, atr14: 1,
     donchian40: 95, donchianLow40: 80, volRatio: 2, persistenceEr: 0.8, relReturn: 0.1, atrPctPctl: 0.5,
     volumeUsdMedian: 1e9, dataOk: true, signalA: false,
-  }
-  const fx = m.types.newFx()
-  m.engine.stepBot(bot, st, new Map([['BTCUSDT', row]]), END, fx, { now: Date.now(), fresh: true })
-  expect(st.position!.stop).toBe(80) // the 3 ATR trail would have raised it to 98
+  })
+  const step = (r: any) => m.engine.stepBot(bot, st, new Map([['BTCUSDT', r]]), END, m.types.newFx(), { now: Date.now(), fresh: true })
+  const be = 100 * (1 + 2 * 0.001) / (1 - 0.001 * 5) // entry + both fees + stop slippage
+
+  step(bar(100.5, 100.6, 99.5))
+  expect(st.position!.stop).toBe(80) // +0.5% is still below breakeven after costs: band stays
   expect(st.position!.restingStop).toBe(80)
+
+  step(bar(101, 101.2, 100.4))
+  expect(st.position!.stop).toBeCloseTo(be, 10) // trail armed, floored at breakeven
+  expect(st.position!.restingStop).toBeCloseTo(be, 10)
+
+  step(bar(110, 110.5, 105))
+  expect(st.position!.stop).toBeCloseTo(107, 10) // highestClose - 3 ATR
+  expect(st.position!.restingStop).toBeCloseTo(106.25, 10) // stop - 0.75 ATR
 })
 
 test('symbols: unknown pairs are rejected, valid ones accepted', async () => {
