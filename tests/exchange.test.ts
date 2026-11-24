@@ -48,3 +48,12 @@ test('a failed myTrades lookup still books the fill (fee unknown, never dropped)
   expect(s.fill!.usdt).toBeCloseTo(50, 10)
   expect(s.fill!.feeUsdt).toBe(0)
 })
+
+test('cancelOrder does not swallow an already-filled stop (the caller must reconcile, never double sell)', async () => {
+  const { SpotExchange, ExchangeError } = await import('../src/exchange')
+  const ex = new SpotExchange()
+  ;(ex as any).c = {
+    call: async () => { throw new ExchangeError('order does not exist', 400, -2011) },
+  }
+  await expect(ex.cancelOrder('BTCUSDT', '9')).rejects.toMatchObject({ code: -2011 })
+})

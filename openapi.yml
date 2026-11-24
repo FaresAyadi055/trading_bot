@@ -117,15 +117,15 @@ components:
         inPositions: { type: number }
         shortfall: { type: number, description: '> 0 when the bots claim more cash than is free in the account' }
         allocatedPct: { type: number }
-        ok: { type: boolean, description: false when drift is non-empty; new entries are blocked meanwhile }
+        ok: { type: boolean, description: false when drift is non-empty; a USDT shortfall (shortfall > 0) blocks new entries meanwhile }
         drift: { type: array, items: { type: string } }
         bots:
           type: array
           items: { type: object, properties: { id: { type: string }, name: { type: string }, status: { type: string }, cash: { type: number }, positionCost: { type: number }, allocated: { type: number }, share: { type: number, description: '% of actual capital' } } }
         holdings:
           type: array
-          description: Assets held by bot positions vs the account balance
-          items: { type: object, properties: { asset: { type: string }, needed: { type: number }, free: { type: number }, ok: { type: boolean } } }
+          description: Assets held by bot positions vs the account balance (free + locked, since a resting stop order locks its base asset)
+          items: { type: object, properties: { asset: { type: string }, needed: { type: number }, free: { type: number }, locked: { type: number }, total: { type: number }, ok: { type: boolean } } }
     UniverseRow:
       type: object
       description: One candidate of the dynamic universe (three layers; candidate data is persisted per scan)

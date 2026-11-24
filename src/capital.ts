@@ -65,7 +65,7 @@ export interface CapitalSnapshot {
   allocatedPct: number
   ok: boolean; drift: string[]
   bots: { id: string; name: string; status: string; cash: number; positionCost: number; allocated: number; share: number }[]
-  holdings: { asset: string; needed: number; free: number; ok: boolean }[]
+  holdings: { asset: string; needed: number; free: number; locked: number; total: number; ok: boolean }[]
 }
 
 /** Dashboard / API view. Reconciles USDT and every bot-held asset against the real balances. */
@@ -77,10 +77,15 @@ export async function snapshot(fresh = false): Promise<CapitalSnapshot> {
   const L = ledger(bal.free.USDT ?? 0, lines)
   const needed = new Map<string, number>()
   for (const b of lines) if (b.symbol) needed.set(baseAsset(b.symbol), (needed.get(baseAsset(b.symbol)) ?? 0) + b.qty)
-  const holdings = [...needed].map(([asset, n]) => ({ asset, needed: n, free: bal.free[asset] ?? 0, ok: (bal.free[asset] ?? 0) + EPS >= n * 0.999 }))
+  const holdings = [...needed].map(([asset, n]) => {
+    const free = bal.free[asset] ?? 0
+    const locked = bal.locked[asset] ?? 0
+    const total = free + locked // a resting stop-loss order locks its base asset, so it is still held
+    return { asset, needed: n, free, locked, total, ok: total + EPS >= n * 0.999 }
+  })
   const drift: string[] = []
   if (L.shortfall > 0) drift.push(`USDT shortfall: bots claim ${L.botCash.toFixed(2)} USDT cash but only ${L.free.toFixed(2)} USDT is free in the account`)
-  for (const h of holdings) if (!h.ok) drift.push(`${h.asset} shortfall: bots hold ${h.needed} but the account has ${h.free}`)
+  for (const h of holdings) if (!h.ok) drift.push(`${h.asset} shortfall: bots hold ${h.needed} but the account has ${h.total} (free ${h.free}, locked ${h.locked})`)
   return {
     at: Date.now(), mode: config.mode, exchange: getExchange().name, cached,
     usdt: { free: bal.free.USDT ?? 0, locked: bal.locked.USDT ?? 0 },

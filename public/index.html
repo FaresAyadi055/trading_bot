@@ -123,9 +123,9 @@ function capitalPanel(){
     </div>
     <div class="bar" title="positions / bot cash / unallocated"><i class="p" style="width:${pPos}%"></i><i class="a" style="width:${pCash}%"></i><i style="width:${pFree}%"></i></div>
     <div class="legend"><span><b style="background:var(--up)"></b>in positions</span><span><b style="background:var(--acc)"></b>bot cash</span><span><b style="background:var(--line)"></b>unallocated</span></div>
-    ${c.ok?'<div class="mut" style="margin-top:6px;font-size:12px">✔ Reconciled: the account backs every bot\'s cash and holdings. Bots cannot be created, grown or activated beyond the unallocated amount.</div>':c.drift.map(d=>`<div class="alert">⚠ ${esc(d)}</div>`).join('')+'<div class="mut" style="font-size:12px;margin-top:4px">New entries are blocked until the account matches the books.</div>'}
+    ${c.ok?'<div class="mut" style="margin-top:6px;font-size:12px">✔ Reconciled: the account backs every bot\'s cash and holdings. Bots cannot be created, grown or activated beyond the unallocated amount.</div>':c.drift.map(d=>`<div class="alert">⚠ ${esc(d)}</div>`).join('')+(c.shortfall>0?'<div class="mut" style="font-size:12px;margin-top:4px">New entries are blocked until the account matches the books.</div>':'')}
     ${c.bots.length?`<div class="scroll" style="margin-top:8px"><table><tr><th>Bot</th><th>Status</th><th>Cash</th><th>In position</th><th>Allocated</th><th>Share of account</th></tr>${c.bots.map(b=>`<tr><td>${esc(b.name)} <span class="mut">#${esc(b.id)}</span></td><td>${esc(b.status)}</td><td>${fmt(b.cash)}</td><td>${fmt(b.positionCost)}</td><td>${fmt(b.allocated)}</td><td>${fmt(b.share,1)}%</td></tr>`).join('')}</table></div>`:''}
-    ${c.holdings.length?`<div class="k" style="margin-top:8px">Asset holdings vs account: ${c.holdings.map(h=>`<span class="${h.ok?'':'dn'}">${esc(h.asset)} ${h.needed}/${h.free}${h.ok?' ✔':' ✘'}</span>`).join(' · ')}</div>`:''}
+    ${c.holdings.length?`<div class="k" style="margin-top:8px">Asset holdings vs account: ${c.holdings.map(h=>`<span class="${h.ok?'':'dn'}">${esc(h.asset)} ${h.needed}/${h.total}${h.locked>0?` (${fmt(h.locked)} locked)`:''}${h.ok?' ✔':' ✘'}</span>`).join(' · ')}</div>`:''}
   </div>`;
 }
 const room=()=>capital?` <span class="mut">(unallocated: ${fmt(Math.max(0,capital.unallocated))} USDT)</span>`:'';

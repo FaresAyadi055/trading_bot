@@ -230,12 +230,10 @@ export class SpotExchange implements Exchange {
   }
 
   async cancelOrder(symbol: string, orderRef: string): Promise<void> {
-    try { await this.c.call('DELETE', '/api/v3/order', { symbol, orderId: orderRef }) }
-    catch (e) {
-      // -2011 = unknown order (already filled / cancelled): treat as done, the caller reconciles by orderStatus
-      if (e instanceof ExchangeError && e.code === -2011) return
-      throw e
-    }
+    // -2011 (unknown order: already filled or cancelled) is NOT swallowed: the caller must reconcile with
+    // orderStatus before selling again, otherwise a stop that filled first would be sold a second time
+    // (and could sell another bot's coins when two bots hold the same asset).
+    await this.c.call('DELETE', '/api/v3/order', { symbol, orderId: orderRef })
   }
 
   /**

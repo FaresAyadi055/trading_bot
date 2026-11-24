@@ -14,8 +14,8 @@ import { tx } from './db'
 import { config } from './config'
 import { applyLiveEntry, closePosition, rejectEntry, sizeEntry } from './engine'
 import { applyPending, getBot, listBots, loadState, need, saveBot, saveState, writeFx } from './bots'
-import { fetchBalances, ledger } from './capital'
-import { getExchange, type Fill, type OrderState } from './exchange'
+import { fetchBalances, ledger, snapshot } from './capital'
+import { getExchange, baseAsset, type Fill, type OrderState } from './exchange'
 import * as M from './messages'
 import { notifyApiFailure } from './notify'
 import { P } from './params'
@@ -27,6 +27,7 @@ const busy = new Set<string>()
 const retryAt = new Map<string, number>()
 const alertedAt = new Map<string, number>()
 const ALERT_EVERY_MS = 30 * 60_000
+const STOP_TERMINAL = ['CANCELED', 'EXPIRED', 'EXPIRED_IN_MATCH', 'REJECTED']
 const errText = (e: unknown) => (e instanceof Error ? e.message : String(e))
 
 /** Record a failed order: event + (rate-limited) Telegram alert with the Binance error reason. Back-off applies to sells only. */
@@ -82,7 +83,7 @@ async function bookStopFill(botId: string, now: number, fill: Fill): Promise<boo
 /**
  * Cancel the resting stop before a market sell. Returns true when the stop had ALREADY filled (and was booked),
  * in which case the caller must not sell again. Throws when the order state cannot be resolved, so the sell is
- * retried later instead of risking a double sell.
+ * retried later instead of risking a double sell (which could take another bot's coins on a shared symbol).
  */
 async function releaseStop(botId: string, st: NonNullable<ReturnType<typeof loadState>['st']>, now: number): Promise<boolean> {
   const pos = st.position
@@ -91,9 +92,24 @@ async function releaseStop(botId: string, st: NonNullable<ReturnType<typeof load
   try { await ex.cancelOrder(pos.symbol, pos.stopOrderId) }
   catch (e) {
     let s: OrderState | null = null
-    try { s = await ex.orderStatus(pos.symbol, pos.stopOrderId) } catch { /* unresolved: retry later */ }
-    if (s?.status === 'FILLED' && s.fill) { await bookStopFill(botId, now, s.fill); return true }
-    throw e
+    try { s = await ex.orderStatus(pos.symbol, pos.stopOrderId) }
+    catch {
+      // The order cannot be found at all (e.g. a copied database). Only sell when the account still backs
+      // every bot's position on this asset; otherwise the stop may have filled and a market sell could take
+      // another bot's coins on the same symbol.
+      const snap = await snapshot(true).catch(() => null)
+      const h = snap?.holdings.find((x) => x.asset === baseAsset(pos.symbol))
+      if (!h || !h.ok) throw e
+      pos.stopOrderId = null
+      pos.stopOrderPlaced = undefined
+      return false
+    }
+    if (s.status === 'FILLED') {
+      if (s.fill) { await bookStopFill(botId, now, s.fill); return true }
+      throw e // filled but without fill details: never sell a second time
+    }
+    if (!STOP_TERMINAL.includes(s.status)) throw e
+    // already cancelled / expired / rejected: nothing left to release, a market sell is safe
   }
   pos.stopOrderId = null
   pos.stopOrderPlaced = undefined
@@ -147,7 +163,7 @@ async function ensureStop(botId: string, st: NonNullable<ReturnType<typeof loadS
     catch { stopOrderId = null; stopOrderPlaced = undefined } // unknown / cancelled: recreate below
     if (s) {
       if (s.status === 'FILLED') { if (s.fill) await bookStopFill(botId, now, s.fill); return }
-      if (['CANCELED', 'EXPIRED', 'EXPIRED_IN_MATCH', 'REJECTED'].includes(s.status)) { stopOrderId = null; stopOrderPlaced = undefined }
+      if (STOP_TERMINAL.includes(s.status)) { stopOrderId = null; stopOrderPlaced = undefined }
     }
   }
 
@@ -158,8 +174,12 @@ async function ensureStop(botId: string, st: NonNullable<ReturnType<typeof loadS
     try { await ex.cancelOrder(symbol, stopOrderId) }
     catch (e) {
       const s = await ex.orderStatus(symbol, stopOrderId).catch(() => null)
-      if (s?.status === 'FILLED' && s.fill) { await bookStopFill(botId, now, s.fill); return }
-      throw e
+      if (s?.status === 'FILLED') {
+        if (s.fill) { await bookStopFill(botId, now, s.fill); return }
+        throw e // filled but without fill details: do not place a second stop
+      }
+      if (!s || !STOP_TERMINAL.includes(s.status)) throw e
+      // already cancelled / expired / rejected: just place the current stop
     }
     stopOrderId = null
     stopOrderPlaced = undefined

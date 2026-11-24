@@ -24,7 +24,7 @@ beforeAll(async () => {
 beforeEach(() => {
   m.db.query('DELETE FROM bots').run()
   m.db.query('DELETE FROM notifications').run()
-  ex.free = { USDT: 1000 }; ex.calls = []; ex.failNext = []
+  ex.free = { USDT: 1000 }; ex.locked = {}; ex.calls = []; ex.failNext = []; ex.stops.clear()
   ex.price = { BTCUSDT: 100, ETHUSDT: 50 }
   m.cap.resetCapitalCache()
 })
@@ -89,7 +89,7 @@ test('live entry: pending entry is bought for real, fill is booked with order re
   const { st } = m.bots.loadState(bot.id)
   expect(st.pending).toBeNull()
   expect(st.position.symbol).toBe('BTCUSDT')
-  expect(st.position.qty).toBeCloseTo(ex.free.BTC, 8)                           // bot position == real balance
+  expect(st.position.qty).toBeCloseTo((ex.free.BTC ?? 0) + (ex.locked.BTC ?? 0), 8) // bot position == real balance (the resting stop locks the asset)
   const b = m.bots.getBot(bot.id)
   expect(b.cash).toBeCloseTo(ex.free.USDT, 6)                                   // bot cash == real free USDT (only bot)
   const tx = m.db.query("SELECT * FROM transactions WHERE bot_id=? AND action='BUY'").get(bot.id) as any
@@ -172,6 +172,71 @@ test('stop monitor: resting hard stop fills on the exchange and books real P/L; 
   expect(sell.exit_reason).toBe('HARD_STOP'); expect(sell.pnl).toBeLessThan(0); expect(sell.order_ref).toBeTruthy()
   expect(m.bots.getBot(bot.id).cash).toBeCloseTo(ex.free.USDT, 6)               // books == exchange
   expect(ex.free.BTC).toBeCloseTo(0, 8)
+})
+
+test('same symbol on two bots: a stop fill is booked once and never sells the other bot’s coins', async () => {
+  const a = await create(500)
+  const b = await create(500)
+  pendingEntry(a.id); pendingEntry(b.id)
+  await m.live.executeBot(a.id, T())
+  await m.live.executeBot(b.id, T())
+  const pa = m.bots.loadState(a.id).st.position!
+  const pb = m.bots.loadState(b.id).st.position!
+  expect(pa.stopOrderId).toBeTruthy(); expect(pb.stopOrderId).toBeTruthy()
+  expect((ex.free.BTC ?? 0) + (ex.locked.BTC ?? 0)).toBeCloseTo(pa.qty + pb.qty, 10)
+
+  // Bot A's resting stop fills on the exchange just before the manual close is executed.
+  ex.price.BTCUSDT = pa.hardStop - 1
+  await ex.orderStatus('BTCUSDT', pa.stopOrderId!)
+  const sells = ex.calls.filter((c: any) => c.op === 'sell').length
+  await m.live.closeBotNow(a.id)
+
+  expect(ex.calls.filter((c: any) => c.op === 'sell').length).toBe(sells) // no second, market sell
+  expect(m.bots.loadState(a.id).st.position).toBeNull()
+  expect((m.db.query("SELECT exit_reason FROM transactions WHERE bot_id=? AND action='SELL'").get(a.id) as any).exit_reason).toBe('HARD_STOP')
+  expect(m.bots.getBot(a.id)!.cash).toBeCloseTo(500 - pa.notional + pa.qty * pa.hardStop, 6)
+
+  // Bot B is untouched: its own coins, stop and position are intact.
+  const still = m.bots.loadState(b.id).st.position!
+  expect(still.symbol).toBe('BTCUSDT'); expect(still.stopOrderId).toBe(pb.stopOrderId)
+  expect((ex.free.BTC ?? 0) + (ex.locked.BTC ?? 0)).toBeCloseTo(still.qty, 10)
+  const snap = await m.cap.snapshot(true)
+  expect(snap.ok).toBe(true)
+  expect(snap.holdings[0]).toMatchObject({ asset: 'BTC', ok: true })
+})
+
+test('unknown stop order: sells when the account still backs the position', async () => {
+  const bot = await create(500)
+  pendingEntry(bot.id)
+  await m.live.executeBot(bot.id, T())
+  const { st, last } = m.bots.loadState(bot.id)
+  await ex.cancelOrder('BTCUSDT', st.position.stopOrderId!) // the real stop is gone, its coins are free
+  st.position.stopOrderId = 'ghost' // an id the exchange does not know (e.g. copied database)
+  st.exitNow = { reason: 'MANUAL', bar: 1, t: 1 }
+  m.bots.saveState(bot.id, st, last)
+
+  await m.live.executeBot(bot.id, T())
+  expect(m.bots.loadState(bot.id).st.position).toBeNull()
+  expect(ex.calls.filter((c: any) => c.op === 'sell').length).toBe(1)
+})
+
+test('unknown stop order: refuses a market sell when only another bot’s coins are left', async () => {
+  const a = await create(500)
+  const b = await create(500)
+  pendingEntry(a.id); pendingEntry(b.id)
+  await m.live.executeBot(a.id, T())
+  await m.live.executeBot(b.id, T())
+  const { st, last } = m.bots.loadState(a.id)
+  ex.price.BTCUSDT = st.position!.hardStop - 1
+  await ex.orderStatus('BTCUSDT', st.position!.stopOrderId!) // A's stop filled; only B's coins remain
+  st.position!.stopOrderId = 'ghost'
+  st.exitNow = { reason: 'MANUAL', bar: 1, t: 1 }
+  m.bots.saveState(a.id, st, last)
+
+  await m.live.executeBot(a.id, T())
+  expect(m.bots.loadState(a.id).st.position).not.toBeNull() // never sell B's coins
+  expect(ex.calls.filter((c: any) => c.op === 'sell').length).toBe(0)
+  expect((m.db.query("SELECT detail FROM events WHERE bot_id=? AND kind='exec_failed' ORDER BY id DESC LIMIT 1").get(a.id) as any).detail).toMatch(/unknown order/)
 })
 
 test('stop monitor: a bar committed while a stop call is in flight is not overwritten', async () => {
