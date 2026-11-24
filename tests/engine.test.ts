@@ -94,59 +94,62 @@ test('validation: hand-written parsing, capital and universe config', () => {
   expect(() => m.v.parseWhen('later')).toThrow()
 })
 
-test('all-in override: whole cash balance, Donchian lower-band stop, persisted flag', () => {
+test('all-in override: whole cash balance, standard ATR stop, persisted flag', () => {
   select(['BTCUSDT'])
   const bot = m.bots.createBot({ name: 'ai', capital: 100, allIn: true })
   expect(bot.all_in).toBe(true)
   expect(m.bots.getBot(bot.id)!.all_in).toBe(true)
-  const pend: any = { kind: 'entry', symbol: 'BTCUSDT', strategy: 'A', queuedBar: 1, atr: 1, stopAtr: 3, riskMult: 1, slip: 0.0005, donchianLow: 80 }
+  const pend: any = { kind: 'entry', symbol: 'BTCUSDT', strategy: 'A', queuedBar: 1, atr: 1, stopAtr: 3, riskMult: 1, slip: 0.0005 }
   const z = m.engine.sizeEntry(bot, pend, 100)
   expect(z.ok).toBe(true)
   if (!z.ok) return
   expect(z.notional).toBe(100) // entire cash, not the risk budget or the 30% cap
-  expect(z.stop).toBe(80)
-  expect(z.hard).toBe(80)
-  expect(z.stopDist).toBeCloseTo(20 + 100 * 0.0005 * 5, 10)
+  expect(z.stop).toBeCloseTo(97, 10) // the same 3 ATR stop as normal mode
+  expect(z.hard).toBeCloseTo(96.5, 10) // the same 3.5 ATR hard stop
+  expect(z.stopDist).toBeCloseTo(3.5 + 100 * 0.0005 * 5, 10)
 
-  // an invalid band is refused instead of guessing a stop
-  expect(m.engine.sizeEntry(bot, { ...pend, donchianLow: 101 }, 100).ok).toBe(false)
-  expect(m.engine.sizeEntry(bot, { ...pend, donchianLow: undefined }, 100).ok).toBe(false)
-
-  // the flag is opt-in: a normal bot keeps the risk budget (100 USDT cash -> 20 USDT here)
+  // the flag is opt-in: a normal bot keeps the risk budget but the exact same stop levels
   const normal = m.bots.createBot({ name: 'n', capital: 100 })
   expect(normal.all_in).toBe(false)
-  const n = m.engine.sizeEntry(normal, { ...pend, donchianLow: undefined }, 100)
+  const n = m.engine.sizeEntry(normal, pend, 100)
   expect(n.ok).toBe(true)
-  if (n.ok) expect(n.notional).toBeCloseTo(20, 10)
+  if (n.ok) {
+    expect(n.notional).toBeCloseTo(20, 10)
+    expect(n.stop).toBeCloseTo(z.stop, 10)
+    expect(n.hard).toBeCloseTo(z.hard, 10)
+    expect(n.stopDist).toBeCloseTo(z.stopDist, 10)
+  }
 })
 
-test('all-in keeps the band stop while unprofitable, then trails at breakeven and 3 ATR once profitable', () => {
-  const bot: any = { id: 'ai2', name: 'ai2', assets: ['BTCUSDT'], initial_capital: 100, cash: 0, all_in: true, status: 'active', pending_action: [] }
-  const st = m.engine.newBotState(0)
-  st.position = {
-    symbol: 'BTCUSDT', strategy: 'A', entryTs: END, entryFill: 100, qty: 1, notional: 100,
-    initialStop: 80, stop: 80, hardStop: 80, restingStop: 80, highestClose: 100, highestHigh: 100,
-    ratcheted: false, barsHeld: 1, riskUsdt: 20, maxUnrealizedR: 0, slip: 0.001,
+test('all-in uses the same 3 ATR trail and resting stop as a normal bot', () => {
+  const makeState = () => {
+    const st = m.engine.newBotState(0)
+    st.position = {
+      symbol: 'BTCUSDT', strategy: 'A', entryTs: END, entryFill: 100, qty: 1, notional: 100,
+      initialStop: 97, stop: 97, hardStop: 96.5, restingStop: 96.5, highestClose: 100, highestHigh: 100,
+      ratcheted: false, barsHeld: 1, riskUsdt: 3.5, maxUnrealizedR: 0, slip: 0.001,
+    }
+    return st
   }
   const bar = (close: number, high: number, low: number) => ({
     symbol: 'BTCUSDT', t: END, open: close, high, low, close, volume: 1, ema200: 90, atr14: 1,
     donchian40: 95, donchianLow40: 80, volRatio: 2, persistenceEr: 0.8, relReturn: 0.1, atrPctPctl: 0.5,
     volumeUsdMedian: 1e9, dataOk: true, signalA: false,
   })
-  const step = (r: any) => m.engine.stepBot(bot, st, new Map([['BTCUSDT', r]]), END, m.types.newFx(), { now: Date.now(), fresh: true })
-  const be = 100 * (1 + 2 * 0.001) / (1 - 0.001 * 5) // entry + both fees + stop slippage
-
-  step(bar(100.5, 100.6, 99.5))
-  expect(st.position!.stop).toBe(80) // +0.5% is still below breakeven after costs: band stays
-  expect(st.position!.restingStop).toBe(80)
-
-  step(bar(101, 101.2, 100.4))
-  expect(st.position!.stop).toBeCloseTo(be, 10) // trail armed, floored at breakeven
-  expect(st.position!.restingStop).toBeCloseTo(be, 10)
-
-  step(bar(110, 110.5, 105))
-  expect(st.position!.stop).toBeCloseTo(107, 10) // highestClose - 3 ATR
-  expect(st.position!.restingStop).toBeCloseTo(106.25, 10) // stop - 0.75 ATR
+  const run = (allIn: boolean) => {
+    const bot: any = { id: allIn ? 'ai2' : 'n2', name: 'x', assets: ['BTCUSDT'], initial_capital: 100, cash: 0, all_in: allIn, status: 'active', pending_action: [] }
+    const st = makeState()
+    for (const r of [bar(100.5, 100.6, 99.5), bar(101, 101.2, 100.4), bar(110, 110.5, 105)])
+      m.engine.stepBot(bot, st, new Map([['BTCUSDT', r]]), END, m.types.newFx(), { now: Date.now(), fresh: true })
+    return st
+  }
+  const ai = run(true)
+  const normal = run(false)
+  expect(ai.position!.stop).toBe(normal.position!.stop)
+  expect(ai.position!.restingStop).toBe(normal.position!.restingStop)
+  // the trail starts from entry (no breakeven floor) and never loosens
+  expect(ai.position!.stop).toBeCloseTo(107, 10) // highestClose - 3 ATR
+  expect(ai.position!.restingStop).toBeCloseTo(106.25, 10) // stop - 0.75 ATR
 })
 
 test('symbols: unknown pairs are rejected, valid ones accepted', async () => {

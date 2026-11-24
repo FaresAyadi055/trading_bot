@@ -135,7 +135,7 @@ export function createBot(input: CreateInput, free?: number): BotRow {
     saveState(bot.id, newBotState(bot.cash, barIndex(live)), live)
     const fx = newFx()
     fx.events.push({ ts: now, kind: 'created', symbol: null, detail: `universe ${bot.assets.length} asset(s) capital ${bot.cash}` })
-    if (bot.status === 'active') fx.notes.push({ kind: 'lifecycle', text: M.msgLifecycle('🤖', 'BOT STARTED', bot, `Dynamic universe: ${bot.assets.length} asset(s)\nCapital ${M.fmt(bot.cash)} USDT · strategy Donchian (A)${bot.all_in ? '\nAll-in override: whole cash per entry, Donchian lower-band stop' : ''}`) })
+    if (bot.status === 'active') fx.notes.push({ kind: 'lifecycle', text: M.msgLifecycle('🤖', 'BOT STARTED', bot, `Dynamic universe: ${bot.assets.length} asset(s)\nCapital ${M.fmt(bot.cash)} USDT · strategy Donchian (A)${bot.all_in ? '\nAll-in override: whole cash per entry (same ATR stop/trail as normal)' : ''}`) })
     writeFx(bot.id, fx)
   })
   return bot

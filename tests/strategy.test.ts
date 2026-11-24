@@ -36,15 +36,14 @@ test('cost gate: normal-volatility breakouts still pass', () => {
   expect(pick!.costInR).toBeLessThan(0.1)
 })
 
-test('cost gate: all-in measures risk against the Donchian lower band, matching its stop', () => {
-  // 20% to the band + 5 x 0.05% stop slippage = 20.25% of price; the same 0.5% round trip is now ~2.5% of R.
-  const m = costMetrics(row(), 80)
-  expect(m.stopDistFrac).toBeCloseTo(0.2025, 10)
-  expect(m.costInR).toBeCloseTo(0.005 / 0.2025, 10)
-  // A low-volatility breakout that the ATR-based gate rejects passes once the band is the stop.
-  const low = row({ atr14: 0.3 })
+test('cost gate: the Donchian band does not change the stop distance (all-in uses the ATR stop)', () => {
+  // All-in only changes position size: the risk denominator is the same 3.5 ATR hard stop.
+  const m = costMetrics(row({ donchianLow40: 80 }))
+  expect(m.stopDistFrac).toBeCloseTo(0.0375, 10)
+  expect(m.costInR).toBeCloseTo(0.005 / 0.0375, 10)
+  // A low-volatility breakout is rejected for every bot, all-in included.
+  const low = row({ atr14: 0.3, donchianLow40: 80 })
   expect(evaluateSymbol(low, 0.9, 0.4, { A: false }).pick).toBeNull()
-  expect(evaluateSymbol(low, 0.9, 0.4, { A: false }, true).pick).not.toBeNull()
 })
 
 test('cost gate: a zero/negative price fails closed', () => {
