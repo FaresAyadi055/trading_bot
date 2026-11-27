@@ -92,34 +92,31 @@ export { rejectEntry }
 
 /**
  * Position size and stop levels for a pending entry at reference fill price `fill` (spec §9.2).
- * `stopDist` is the worst-case distance (hard stop + stop slippage), so the budgeted risk equals the loss
- * the position can actually take.
+ * Every bot commits its whole cash allocation: the allocation is the risk budget, and the stop distance
+ * (hard stop + stop slippage) turns it into the worst-case loss the position can actually take.
  */
 export function sizeEntry(bot: BotRow, pend: NonNullable<BotState['pending']>, fill: number):
   { ok: true; notional: number; stop: number; hard: number; stopDist: number } | { ok: false; why: string } {
   const slip = pend.slip ?? P.slip.mid
   if (!(bot.cash > 0)) return { ok: false, why: 'no cash' }
-  // Stop levels (and therefore the worst-case risk) are identical for every bot: 3 ATR initial / 3.5 ATR hard.
+  // Stop levels are identical for every bot: 3 ATR initial / 3.5 ATR hard.
   const atr = pend.atr!
   const stop = fill - P.A.stopAtr * atr
   const hard = fill - P.A.hardStopAtr * atr
   const stopDist = (fill - hard) + fill * slip * P.stopSlipMult
   if (!(stopDist > 0)) return { ok: false, why: 'bad stop distance' }
-  // All-in override: the whole cash balance goes into the trade. Only the position size changes; the risk-based
-  // budget, the position cap and the minimum notional are deliberately bypassed.
-  if (bot.all_in) return { ok: true, notional: bot.cash, stop, hard, stopDist }
-  const notional = Math.min((bot.cash * P.riskPerTrade * pend.riskMult! * fill) / stopDist, bot.cash * P.maxPositionFraction, bot.cash)
+  const notional = bot.cash
   if (!(notional >= P.minNotional)) return { ok: false, why: `notional ${notional.toFixed(2)} USDT below the ${P.minNotional} USDT minimum` }
   return { ok: true, notional, stop, hard, stopDist }
 }
 
 /**
- * All-in take-profit trigger price (null when disabled). The target is a percentage of the entry capital
+ * Take-profit trigger price (null when disabled). The target is a percentage of the entry capital
  * (`position.notional`, the USDT actually committed at entry). The price is grossed up for the exit fee and
  * slippage, so selling at it returns `notional * (1 + pct/100)` in cash — the equity shown on the dashboard.
  */
 export function takeProfitPrice(bot: BotRow, pos: Position): number | null {
-  if (!bot.all_in || !(bot.tp_pct && bot.tp_pct > 0) || !(pos.qty > 0)) return null
+  if (!(bot.tp_pct && bot.tp_pct > 0) || !(pos.qty > 0)) return null
   const target = pos.notional * (1 + bot.tp_pct / 100)
   const netFactor = (1 - P.fee) * (1 - pos.slip)
   if (!(target > 0) || !(netFactor > 0)) return null
@@ -190,7 +187,7 @@ function manage(bot: BotRow, st: BotState, fx: Fx, o: StepOpts, i: number, t: nu
     closePosition(bot, st, fx, o, i, t, level * (1 - pos.slip * P.stopSlipMult), pos.ratcheted ? 'STOP' : 'HARD_STOP')
     return
   }
-  // 1b. all-in take-profit: intrabar exit when the high reaches the net target (stop wins if both are hit).
+  // 1b. take-profit: intrabar exit when the high reaches the net target (stop wins if both are hit).
   // In live mode this only sets exitNow; src/live.ts sells at market. The bar-close check is a backstop for
   // the 15s price monitor, and the actual fill path for backtests / pure-engine runs.
   const tp = takeProfitPrice(bot, pos)
@@ -207,7 +204,7 @@ function manage(bot: BotRow, st: BotState, fx: Fx, o: StepOpts, i: number, t: nu
   }
 
   // 2. track the best price / best unrealized R, then ratchet the close-based trail and the resting stop.
-  // This stop/trail logic is identical for every bot: the all-in override only changes position size.
+  // This stop/trail logic is independent of position size.
   pos.highestClose = Math.max(pos.highestClose, c)
   pos.highestHigh = Math.max(pos.highestHigh, h)
   const rNow = (c - pos.entryFill) / (pos.entryFill - pos.initialStop)
@@ -343,12 +340,11 @@ function scan(bot: BotRow, st: BotState, rows: Map<string, Row>, live: Row[], i:
   const best = picks[0]
   for (const p of picks.slice(1)) blocked.push({ symbol: p.symbol, strategy: p.strategy, reason: 'slot_taken', detail: `${best!.symbol} ${M.strat(best!.strategy)} scored ${best!.score.toFixed(2)} vs ${p.score.toFixed(2)}` })
   if (best) {
-    const riskMult = P.strategyMult[best.strategy] * reg.riskMult
-    st.pending = { kind: 'entry', symbol: best.symbol, strategy: best.strategy, queuedBar: i, score: best.score, atr: best.atr, stopAtr: best.stopAtr, riskMult, slip: best.slip }
+    st.pending = { kind: 'entry', symbol: best.symbol, strategy: best.strategy, queuedBar: i, score: best.score, atr: best.atr, stopAtr: best.stopAtr, slip: best.slip }
     inc(st.counters, 'queuedA')
     fx.events.push({ ts: o.now, kind: 'entry_queued', symbol: best.symbol, detail: `${M.strat(best.strategy)} score ${best.score.toFixed(3)}` })
     const rank = picks.length > 1 ? `Best of ${picks.length} candidates` : 'Only candidate'
-    note(fx, o, false, 'entry_queued', M.msgEntryQueued(bot, best.symbol, best.strategy, best.score, regimeName(st.regime.state), riskMult, rank, t), best.strategy)
+    note(fx, o, false, 'entry_queued', M.msgEntryQueued(bot, best.symbol, best.strategy, best.score, regimeName(st.regime.state), rank, t), best.strategy)
     dayLine(st, `${hhmm(t)} ENTRY signal ${best.symbol} ${M.strat(best.strategy)} score ${best.score.toFixed(2)}`)
   }
   report(bot, st, blocked, i, t, fx, o)

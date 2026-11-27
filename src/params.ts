@@ -50,19 +50,16 @@ export const P = {
   regime: {
     bullEnter: 0.60, bullExit: 0.45, bearEnter: 0.35, bearExit: 0.50, confirmBars: 2,
     table: {
-      [BULL]: { allowEntries: true, minScore: 0.45, riskMult: 1.0 },
-      [NEUTRAL]: { allowEntries: true, minScore: 0.60, riskMult: 0.75 },
-      [BEAR]: { allowEntries: true, minScore: 0.80, riskMult: 0.50 },
-    } as Record<number, { allowEntries: boolean; minScore: number; riskMult: number }>,
+      [BULL]: { allowEntries: true, minScore: 0.45 },
+      [NEUTRAL]: { allowEntries: true, minScore: 0.60 },
+      [BEAR]: { allowEntries: true, minScore: 0.80 },
+    } as Record<number, { allowEntries: boolean; minScore: number }>,
     universeSizeAdjust: { enabled: false, reference: 4, addPerDoubling: 0.05, maxAdd: 0.15 },
     tightenOnBear: false, tightenAtrMult: 1.5,
   },
 
   maxPositions: 1,
-  riskPerTrade: 0.0075,
-  strategyMult: { A: 1.0 } as Record<Strat, number>,
-  /** Position cap: never more than 30% of equity in one trade. */
-  maxPositionFraction: 0.30,
+  /** Whole-cash entries: a bot's capital allocation is its risk budget. Entries below this are not attempted. */
   minNotional: 10.0,
 
   ddPause: 0.10, ddPauseBars: 42, lossWindowBars: 42, lossFloorR: -3.0,

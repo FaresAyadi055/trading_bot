@@ -37,7 +37,7 @@ function takeProfitPct(v: unknown, issues: Issue[], path = 'takeProfitPct'): num
   return v
 }
 
-export interface CreateInput { name?: string; capital: number; active?: boolean; allIn?: boolean; takeProfitPct?: number; breakeven?: boolean }
+export interface CreateInput { name?: string; capital: number; active?: boolean; takeProfitPct?: number; breakeven?: boolean }
 export function parseCreate(b: unknown): CreateInput {
   const issues: Issue[] = []
   if (!isObj(b)) return invalid([{ path: '', message: 'body must be a JSON object' }])
@@ -45,11 +45,8 @@ export function parseCreate(b: unknown): CreateInput {
   if (b.name !== undefined) out.name = name(b.name, issues)
   if (b.capital === undefined) issues.push({ path: 'capital', message: 'required' }); else out.capital = capital(b.capital, issues)
   if (b.active !== undefined) { if (typeof b.active !== 'boolean') issues.push({ path: 'active', message: 'must be a boolean' }); else out.active = b.active }
-  if (b.allIn !== undefined) { if (typeof b.allIn !== 'boolean') issues.push({ path: 'allIn', message: 'must be a boolean' }); else out.allIn = b.allIn }
   if (b.breakeven !== undefined) { if (typeof b.breakeven !== 'boolean') issues.push({ path: 'breakeven', message: 'must be a boolean' }); else out.breakeven = b.breakeven }
   if (b.takeProfitPct !== undefined) out.takeProfitPct = takeProfitPct(b.takeProfitPct, issues)
-  if ((out.takeProfitPct ?? 0) > 0 && out.allIn !== true)
-    issues.push({ path: 'takeProfitPct', message: 'requires allIn: true' })
   if (issues.length) invalid(issues)
   return out as CreateInput
 }

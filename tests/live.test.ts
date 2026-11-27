@@ -38,7 +38,7 @@ const create = async (capital: number, assets = ['BTCUSDT']) => {
 const T = () => m.time.barOpen(Date.now()) + 5000
 const pendingEntry = (id: string, symbol = 'BTCUSDT') => {
   const { st, last } = m.bots.loadState(id)
-  st.pending = { kind: 'entry', symbol, strategy: 'A', queuedBar: m.time.barIndex(Date.now() - BAR), score: 0.7, atr: 2, stopAtr: 3, riskMult: 1 }
+  st.pending = { kind: 'entry', symbol, strategy: 'A', queuedBar: m.time.barIndex(Date.now() - BAR), score: 0.7, atr: 2, stopAtr: 3 }
   m.bots.saveState(id, st, last)
 }
 
@@ -122,7 +122,7 @@ test('live entry: a failed buy is dropped and never retried; stale entries expir
   expect(ex.calls.filter((c: any) => c.op === 'buy').length).toBe(1)
   // an entry decided 20 minutes ago is no longer executed
   const { st, last } = m.bots.loadState(bot.id)
-  st.pending = { kind: 'entry', symbol: 'BTCUSDT', strategy: 'A', queuedBar: m.time.barIndex(Date.now() - BAR), score: 0.7, atr: 2, stopAtr: 3, riskMult: 1 }
+  st.pending = { kind: 'entry', symbol: 'BTCUSDT', strategy: 'A', queuedBar: m.time.barIndex(Date.now() - BAR), score: 0.7, atr: 2, stopAtr: 3 }
   m.bots.saveState(bot.id, st, last)
   await m.live.executeBot(bot.id, (st.pending.queuedBar + 1) * BAR + 20 * 60_000)
   expect(ex.calls.filter((c: any) => c.op === 'buy').length).toBe(1)
@@ -174,8 +174,8 @@ test('stop monitor: resting hard stop fills on the exchange and books real P/L; 
   expect(ex.free.BTC).toBeCloseTo(0, 8)
 })
 
-test('take-profit: the 15s monitor sells an all-in position once the price reaches the net target', async () => {
-  const bot = m.bots.createBot({ name: 'tp', capital: 1000, allIn: true, takeProfitPct: 20 }, await m.cap.fetchFree())
+test('take-profit: the 15s monitor sells the position once the price reaches the net target', async () => {
+  const bot = m.bots.createBot({ name: 'tp', capital: 1000, takeProfitPct: 20 }, await m.cap.fetchFree())
   bot.assets = ['BTCUSDT']; m.bots.saveBot(bot)
   pendingEntry(bot.id)
   await m.live.executeBot(bot.id, T())

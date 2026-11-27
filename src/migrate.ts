@@ -5,7 +5,7 @@ import { newBotState, newDay } from './engine'
 import { barIndex } from './time'
 import type { BotState, Position } from './types'
 
-export const SCHEMA_VERSION = 8
+export const SCHEMA_VERSION = 9
 
 export function migrate(db: Database, from: number): void {
   if (from < 2) v1ToV2(db)
@@ -15,6 +15,7 @@ export function migrate(db: Database, from: number): void {
   if (from < 6) v5ToV6(db)
   if (from < 7) v6ToV7(db)
   if (from < 8) v7ToV8(db)
+  if (from < 9) v8ToV9(db)
   db.query("INSERT INTO meta(key,value) VALUES('schema_version',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value").run(String(SCHEMA_VERSION))
 }
 
@@ -130,4 +131,10 @@ function v6ToV7(db: Database) {
 function v7ToV8(db: Database) {
   const has = db.query("SELECT 1 FROM pragma_table_info('bots') WHERE name='breakeven'").get()
   if (!has) db.exec('ALTER TABLE bots ADD COLUMN breakeven INTEGER NOT NULL DEFAULT 0')
+}
+
+/** v9 (all-in only): every bot commits its whole cash allocation; the per-bot override flag is gone. */
+function v8ToV9(db: Database) {
+  const has = db.query("SELECT 1 FROM pragma_table_info('bots') WHERE name='all_in'").get()
+  if (has) db.exec('ALTER TABLE bots DROP COLUMN all_in')
 }

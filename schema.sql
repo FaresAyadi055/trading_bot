@@ -1,4 +1,4 @@
--- LOCKED DATABASE SCHEMA (version 8) -- bun:sqlite
+-- LOCKED DATABASE SCHEMA (version 9) -- bun:sqlite
 -- Applied idempotently at startup (src/schema.ts). Do not change without a migration (src/migrate.ts).
 -- v1 -> v2 (strategy rewrite: Donchian + VCEB spec, any Binance USDT asset):
 --   + bot_state       one account/position/regime state row per bot (replaces bot_asset_state)
@@ -17,6 +17,8 @@
 --   + bots.tp_pct     optional take-profit threshold (% of the entry capital); NULL/0 = disabled
 -- v7 -> v8 (optional stop-to-breakeven):
 --   + bots.breakeven  1 = once maxUnrealizedR reaches 0.5R, floor both stops at net breakeven + 0.15 ATR
+-- v8 -> v9 (all-in only):
+--   - bots.all_in     every bot commits its whole cash allocation; the capital allocation is the risk budget
 --   meta keys used: worker_last_cycle, last_processed_at, worker_error, schema_version,
 --   universe_max_assets, universe_updated_at, universe_updated_bar, universe_total_symbols,
 --   universe_eligible_symbols, universe_progress, universe_error.
@@ -60,7 +62,6 @@ CREATE TABLE IF NOT EXISTS bots (
   assets          TEXT    NOT NULL,     -- JSON array of symbols: the dynamic universe snapshot (plus a held symbol)
   initial_capital REAL    NOT NULL,     -- USDT capital base (changed by capital updates)
   cash            REAL    NOT NULL,     -- free USDT
-  all_in          INTEGER NOT NULL DEFAULT 0, -- 1 = create-time all-in override (whole cash, normal ATR stop/trail)
   tp_pct          REAL,                       -- optional take-profit threshold in % of entry capital (NULL/0 = off)
   breakeven       INTEGER NOT NULL DEFAULT 0, -- 1 = floor both stops at net breakeven after 0.5R of unrealized profit
   status          TEXT    NOT NULL CHECK (status IN ('active','inactive')),
@@ -153,4 +154,4 @@ CREATE TABLE IF NOT EXISTS paper_orders (
   created_at INTEGER NOT NULL
 ) WITHOUT ROWID;
 
-INSERT OR IGNORE INTO meta (key, value) VALUES ('schema_version', '8');
+INSERT OR IGNORE INTO meta (key, value) VALUES ('schema_version', '9');

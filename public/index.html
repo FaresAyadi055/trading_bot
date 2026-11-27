@@ -159,8 +159,8 @@ function botCard(b){
     </div>
     <div class="k" style="margin-top:12px">Equity curve (USDT, per closed trade, last point marked live)</div>${spark(s.curve)}
     <div class="k" style="margin:10px 0 4px">Regime &amp; account protections</div>
-    <div class="scroll"><table><tr><th>Regime</th><th>Min score</th><th>Risk x</th><th>Cooldown</th><th>Paused</th><th>Loss streak</th><th>7d R</th><th>Drawdown</th><th>Frozen</th><th>Signals A</th><th>Blocked</th></tr>
-    <tr><td>${b.account.regime}</td><td>${fmt(b.account.minScore)}</td><td>${fmt(b.account.riskMult)}</td><td>${b.account.cooldownLeft}</td><td>${b.account.paused?'yes':'no'}</td><td>${b.account.consecutiveLosses}</td><td>${fmt(b.account.weekR)}</td><td>${fmt(b.account.drawdownPct*100,1)}%</td><td>${b.account.frozen.A?'Donchian':'–'}</td><td>${b.counters.executedA||0} trades</td><td>${Object.entries(b.counters).filter(([k])=>k.startsWith('blocked_')).reduce((a,[,v])=>a+v,0)}</td></tr></table></div>
+    <div class="scroll"><table><tr><th>Regime</th><th>Min score</th><th>Cooldown</th><th>Paused</th><th>Loss streak</th><th>7d R</th><th>Drawdown</th><th>Frozen</th><th>Signals A</th><th>Blocked</th></tr>
+    <tr><td>${b.account.regime}</td><td>${fmt(b.account.minScore)}</td><td>${b.account.cooldownLeft}</td><td>${b.account.paused?'yes':'no'}</td><td>${b.account.consecutiveLosses}</td><td>${fmt(b.account.weekR)}</td><td>${fmt(b.account.drawdownPct*100,1)}%</td><td>${b.account.frozen.A?'Donchian':'–'}</td><td>${b.counters.executedA||0} trades</td><td>${Object.entries(b.counters).filter(([k])=>k.startsWith('blocked_')).reduce((a,[,v])=>a+v,0)}</td></tr></table></div>
     <div class="k" style="margin-top:6px">Data pulled for this bot: ${b.tracking.pulled.length?esc(b.tracking.pulled.slice(0,12).join(', '))+(b.tracking.pulled.length>12?'…':''):'–'}${b.tracking.paused.length?` · paused while in a trade: ${b.tracking.paused.length}`:''}</div>
     <div class="k" style="margin:10px 0 4px">Transaction log</div>
     <div class="scroll"><table><tr><th>Time</th><th>Asset</th><th>Side</th><th>Strat</th><th>Price</th><th>Qty</th><th>P/L USDT</th><th>P/L %</th><th>R</th><th>Exit</th><th>Cash</th></tr>
@@ -169,7 +169,7 @@ function botCard(b){
   return `<div class="card" data-id="${b.id}">
     <div class="row" style="justify-content:space-between">
       <div class="row"><strong>${esc(b.name)}</strong><span class="mut">#${b.id}</span>
-        <span class="badge ${b.status==='active'?'on':'off'}">${b.status}</span><span class="badge">${b.mode}</span>${b.allIn?'<span class="badge wait" title="whole cash balance per entry; normal ATR stop and trail">all-in</span>':''}${b.allIn&&b.takeProfitPct?`<span class="badge wait" title="auto-exit at +${fmt(b.takeProfitPct,1)}% of entry capital">TP +${fmt(b.takeProfitPct,1)}%</span>`:''}${b.breakeven?'<span class="badge wait" title="stop floored at net breakeven after +0.5R, then trails up">BE</span>':''}
+        <span class="badge ${b.status==='active'?'on':'off'}">${b.status}</span><span class="badge">${b.mode}</span>${b.takeProfitPct?`<span class="badge wait" title="auto-exit at +${fmt(b.takeProfitPct,1)}% of entry capital">TP +${fmt(b.takeProfitPct,1)}%</span>`:''}${b.breakeven?'<span class="badge wait" title="stop floored at net breakeven after +0.5R, then trails up">BE</span>':''}
         ${b.assets.slice(0,8).map(a=>`<span class="badge ${b.tracking.paused.includes(a)?'wait':''}" title="${b.tracking.paused.includes(a)?'not pulled while the bot is in a trade':''}">${a.replace('USDT','')}</span>`).join('')}${b.assets.length>8?`<span class="badge">+${b.assets.length-8}</span>`:''} ${pend}</div>
       <div class="row">
         ${b.status==='active'?`<button data-act="deactivate" data-id="${b.id}">Deactivate…</button>`:`<button class="pri" data-act="activate" data-id="${b.id}">Activate</button>`}
@@ -234,11 +234,11 @@ document.addEventListener('click',async(e)=>{
   try{
     if(act==='logout'){localStorage.removeItem('tb_token');token='';render()}
     else if(act==='create')modal(`<h3 style="margin-top:0">New bot</h3><label>Name (optional)</label><input id="n" style="width:100%"><label>Trading universe — the dynamic filter selects ${universe?.selected?.length??0} asset(s) right now; the bot follows it automatically (one trade at a time, best signal wins)</label><label>Capital (USDT)${room()}</label><input id="c" type="number" min="1" step="0.01" inputmode="decimal" value="1000" style="width:100%">
-      <label style="display:flex;align-items:flex-start;gap:8px;margin-top:14px;cursor:pointer"><input id="ai" type="checkbox" style="width:auto;margin-top:3px"><span><strong>All-in override</strong><br><span class="mut" style="font-size:12px">Use the entire cash balance on every entry. The stop-loss and trailing stop are identical to normal mode (3 ATR initial, 3.5 ATR hard, 3 ATR trail). Bypasses the 0.75% risk budget, the 30% position cap and the $10 minimum notional.</span></span></label>
+      <div class="mut" style="font-size:12px;margin-top:4px">Every entry commits the whole cash balance: the capital allocation is the risk budget, and the 3.5 ATR hard stop defines the worst-case loss.</div>
       <div style="margin-top:14px;border-top:1px solid var(--line);padding-top:10px">
         <label style="display:flex;align-items:flex-start;gap:8px;cursor:pointer"><input id="be" type="checkbox" style="width:auto;margin-top:3px"><span><strong>Stop-to-breakeven</strong><br><span class="mut" style="font-size:12px">After +0.5R of unrealized profit, move both stops to net breakeven (+0.15 ATR) and let them trail up from there. Applies to an open trade too.</span></span></label>
       </div>
-      <div id="tpwrap" style="display:none;margin-top:14px;border-top:1px solid var(--line);padding-top:10px">
+      <div id="tpwrap" style="margin-top:14px;border-top:1px solid var(--line);padding-top:10px">
         <div class="row" style="justify-content:space-between;align-items:baseline">
           <div><div class="k">New equity at take-profit</div><div class="v" id="tpeq">–</div></div>
           <div style="text-align:right"><div class="k">Take-profit PnL</div><div class="v up" id="tppnl">–</div></div>
@@ -247,17 +247,16 @@ document.addEventListener('click',async(e)=>{
         <input id="tp" type="range" min="0" max="200" step="1" value="0" style="width:100%">
         <div class="mut" style="font-size:12px">Auto-exits when the position reaches this PnL. 0 = disabled. Base: current capital.</div>
       </div>`,
-      ()=>api('POST','/bots',{name:dlg.querySelector('#n').value||undefined,capital:+dlg.querySelector('#c').value,allIn:dlg.querySelector('#ai').checked,takeProfitPct:dlg.querySelector('#ai').checked?+dlg.querySelector('#tp').value:0,breakeven:dlg.querySelector('#be').checked}),'Create',
+      ()=>api('POST','/bots',{name:dlg.querySelector('#n').value||undefined,capital:+dlg.querySelector('#c').value,takeProfitPct:+dlg.querySelector('#tp').value,breakeven:dlg.querySelector('#be').checked}),'Create',
       ()=>{
-        const ai=dlg.querySelector('#ai'),tp=dlg.querySelector('#tp'),wrap=dlg.querySelector('#tpwrap'),cap=dlg.querySelector('#c');
+        const tp=dlg.querySelector('#tp'),cap=dlg.querySelector('#c');
         const sync=()=>{
-          wrap.style.display=ai.checked?'block':'none';
           const pct=+tp.value,base=Math.max(0,+cap.value||0);
           dlg.querySelector('#tpval').textContent=pct?`+${pct}%`:'off';
           dlg.querySelector('#tppnl').textContent=pct?`+${fmt(base*pct/100)} USDT`:'–';
           dlg.querySelector('#tpeq').textContent=pct?fmt(base*(1+pct/100))+' USDT':'–';
         };
-        ai.onchange=sync;tp.oninput=sync;cap.oninput=sync;sync();
+        tp.oninput=sync;cap.oninput=sync;sync();
       });
     else if(act==='activate'){await api('POST','/bots/'+id+'/activate');refresh()}
     else if(act==='deactivate')modal(`<h3 style="margin-top:0">Deactivate ${esc(b.name)}</h3><label>When</label><select id="w" style="width:100%"><option value="after_exit">After the current trade exits${b.position?'':' (flat → immediate)'}</option><option value="now">Now (closes any open position at market)</option></select>`,
@@ -266,7 +265,7 @@ document.addEventListener('click',async(e)=>{
       <div style="margin-top:14px;border-top:1px solid var(--line);padding-top:10px">
         <label style="display:flex;align-items:flex-start;gap:8px;cursor:pointer"><input id="be" type="checkbox" style="width:auto;margin-top:3px" ${b.breakeven?'checked':''}><span><strong>Stop-to-breakeven</strong><br><span class="mut" style="font-size:12px">After +0.5R of unrealized profit, move both stops to net breakeven (+0.15 ATR) and let them trail up from there. Applies to an open trade too.</span></span></label>
       </div>
-      ${b.allIn?`<div style="margin-top:14px;border-top:1px solid var(--line);padding-top:10px">
+      <div style="margin-top:14px;border-top:1px solid var(--line);padding-top:10px">
         <div class="row" style="justify-content:space-between;align-items:baseline">
           <div><div class="k">New equity at take-profit</div><div class="v" id="tpeq">–</div></div>
           <div style="text-align:right"><div class="k">Take-profit PnL</div><div class="v up" id="tppnl">–</div></div>
@@ -274,8 +273,8 @@ document.addEventListener('click',async(e)=>{
         <label style="margin-top:8px">Take-profit threshold — <span id="tpval">off</span></label>
         <input id="tp" type="range" min="0" max="200" step="1" value="${Math.round(b.takeProfitPct||0)}" style="width:100%">
         <div class="mut" style="font-size:12px">Auto-exits when the position reaches this PnL (applies to an open trade too). 0 = disabled. Base: <span id="tpbase">current cash</span>.</div>
-      </div>`:''}`,
-      ()=>{const body={name:dlg.querySelector('#n').value};const c=+dlg.querySelector('#c').value;if(c!==b.initialCapital)body.capital=c;body.breakeven=dlg.querySelector('#be').checked;if(b.allIn)body.takeProfitPct=+dlg.querySelector('#tp').value;return api('PATCH','/bots/'+id,body)},'Save',
+      </div>`,
+      ()=>{const body={name:dlg.querySelector('#n').value};const c=+dlg.querySelector('#c').value;if(c!==b.initialCapital)body.capital=c;body.breakeven=dlg.querySelector('#be').checked;body.takeProfitPct=+dlg.querySelector('#tp').value;return api('PATCH','/bots/'+id,body)},'Save',
       ()=>{
         const tp=dlg.querySelector('#tp'),cap=dlg.querySelector('#c');
         if(!tp)return;

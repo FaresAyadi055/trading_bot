@@ -32,7 +32,7 @@ export interface PendingOrder {
   strategy: Strat
   queuedBar: number        // absolute 4h bar index of the decision bar
   // entry only (frozen at the signal bar)
-  score?: number; atr?: number; stopAtr?: number; riskMult?: number; slip?: number
+  score?: number; atr?: number; stopAtr?: number; slip?: number
 }
 
 export interface RegimeRec { state: 0 | 1 | 2; pending: number | null; count: number }
@@ -71,9 +71,7 @@ export interface BotRow {
   assets: Symbol[]                          // snapshot of the dynamic universe (plus a held symbol)
   initial_capital: number
   cash: number
-  /** Create-time override: whole cash per entry; the stop/trail logic is the same as a normal bot. */
-  all_in: boolean
-  /** All-in only: optional take-profit threshold as a percentage of the entry capital (e.g. 20 = +20%); null/0 = off. */
+  /** Optional take-profit threshold as a percentage of the entry capital (e.g. 20 = +20%); null/0 = off. */
   tp_pct: number | null
   /** Optional: once maxUnrealizedR reaches P.A.breakeven.atR, floor both stops at net breakeven + the ATR buffer. */
   breakeven: boolean

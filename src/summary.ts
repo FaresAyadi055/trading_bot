@@ -90,7 +90,7 @@ export function buildDailySummary(bot: BotRow, st: BotState, rows: Map<string, R
     '',
     `Status: ${bot.status} · ${position}`,
     `Equity ${M.fmt(equity)} USDT · P/L ${M.sgn(pnl)} (${M.sgn((pnl / bot.initial_capital) * 100)}%) · cash ${M.fmt(bot.cash)}`,
-    `Regime ${STATE_NAME[st.regime.state]} (min score ${M.fmt(effectiveMinScore(st.regime.state, bot.assets.length))}, risk x${M.fmt(P.regime.table[st.regime.state]!.riskMult)}) · 7-day R ${M.sgn(weekR)}`,
+    `Regime ${STATE_NAME[st.regime.state]} (min score ${M.fmt(effectiveMinScore(st.regime.state, bot.assets.length))}) · 7-day R ${M.sgn(weekR)}`,
     flags.length ? `Protections: ${flags.join(', ')}` : 'Protections: none active',
     bot.pending_action.length ? `Scheduled: ${bot.pending_action.map((a) => a.type.replace('_', ' ')).join(', ')} after exit` : '',
     '',

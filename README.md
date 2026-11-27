@@ -60,8 +60,8 @@ bun run smoke               # end-to-end: app + worker against a mock Binance an
 - **One strategy: Donchian-40 / EMA200, 4h long-only.** Entry on a 40-bar breakout above the prior 40 highs, close
   above EMA200 (`min_periods=400`), volume between 1.5× and 5× its 20-bar average, and no entry more than 2 ATR above
   the channel. Initial stop 3 ATR, hard stop 3.5 ATR (resting), trail 3 ATR, stagnation exit at bar 36 if the trade
-  never reached +1R, time stop at 180 bars. Sizing uses the worst-case stop distance (hard stop + 5× stop slippage)
-  and caps a position at 30% of equity.
+  never reached +1R, time stop at 180 bars. Every entry commits the bot's whole cash allocation (the allocation is the
+  risk budget); the worst-case stop distance (hard stop + 5× stop slippage) defines the loss the position can take.
 - **No manual asset selection.** A dynamic universe filter (`src/universe.ts`) is rebuilt every 24h (6 closed 4h
   bars) using three layers: (1) eligibility from `exchangeInfo` (TRADING, USDT quote, spot, no stable/leveraged/wrapped
   assets), (2) 24h quote volume ≥ $10M, (3) at least 450 contiguous 4h bars. Survivors are ranked by 24h volume and
@@ -96,23 +96,24 @@ shows actual capital, allocated, unallocated, USDT free / locked, drift warnings
 also has **+ add test capital** to credit fake USDT. Per bot: equity / P/L, position and strategy, regime and
 protections, analytics and the transaction log.
 
-**All-in override** (create-bot checkbox): every entry uses the bot's entire cash balance. It deliberately bypasses
-the 0.75% risk budget, the 30% position cap and the $10 minimum notional. The stop-loss and trailing stop are exactly
-the same as a normal bot (3 ATR initial stop, 3.5 ATR hard stop, 3 ATR close trail from entry, resting stop 0.75 ATR
-below the trail), so only the position size changes. Only sensible for capital that is meant to be fully exposed.
+**Capital allocation is the risk.** Every bot commits its entire cash balance on each entry — there is no separate
+risk-percentage budget or position cap. The capital allocated to a bot is therefore what is at stake: the 3.5 ATR hard
+stop (with the 5× stop-slippage stress) determines the actual worst-case loss of the trade. Only allocate capital that
+is meant to be fully exposed. The schema v9 upgrade removes the old per-bot override flag; existing bots keep their
+capital but switch to whole-cash entries.
 
-**Take-profit** (all-in bots only, optional): a PnL threshold as a percentage of the entry capital. When creating or
-editing an all-in bot the dashboard shows a slider; the equity readout above it is the base capital (current cash while
-flat, the entry capital while in a trade) plus the selected PnL. The bot exits at market as soon as the position reaches
-that net target (the threshold is grossed up for the exit fee and slippage). Set it to 0 to disable. The threshold is
-checked intrabar by the 15s price monitor and again on every closed bar; editing it also applies to an open trade.
+**Take-profit** (optional): a PnL threshold as a percentage of the entry capital. The dashboard shows a slider; the
+equity readout above it is the base capital (current cash while flat, the entry capital while in a trade) plus the
+selected PnL. The bot exits at market as soon as the position reaches that net target (the threshold is grossed up for
+the exit fee and slippage). Set it to 0 to disable. The threshold is checked intrabar by the 15s price monitor and again
+on every closed bar; editing it also applies to an open trade.
 
-**Stop-to-breakeven** (optional, all bots): when enabled, once the trade has seen **+0.5R** of unrealized profit the
-bot floors both the close-based trail and the resting exchange stop at **net breakeven + 0.15 ATR** (net breakeven is
-the exit price that returns the entry cost basis after the exit fee and slippage). Until the trail climbs above that
-floor the exchange stop sits exactly at breakeven; after that the normal `trail − 0.75 ATR` rule takes over and the stop
-trails up. The dashboard exposes a checkbox next to the take-profit control; existing bots keep it disabled after the
-schema v8 migration, and editing it applies to an open trade too. Because the floor is persisted in the existing
+**Stop-to-breakeven** (optional): when enabled, once the trade has seen **+0.5R** of unrealized profit the bot floors
+both the close-based trail and the resting exchange stop at **net breakeven + 0.15 ATR** (net breakeven is the exit
+price that returns the entry cost basis after the exit fee and slippage). Until the trail climbs above that floor the
+exchange stop sits exactly at breakeven; after that the normal `trail − 0.75 ATR` rule takes over and the stop trails
+up. The dashboard exposes a checkbox next to the take-profit control; existing bots keep it disabled after the schema v8
+migration, and editing it applies to an open trade too. Because the floor is persisted in the existing
 `stop`/`restingStop` fields, the live executor replaces the exchange stop automatically.
 
 ## Security
@@ -177,14 +178,14 @@ credentials are absent. `MODE=test` never reads `BINANCE_API_KEY` / `BINANCE_API
   While a bot holds a position only the held asset is pulled, so the regime is frozen (kept, not reset) until it exits.
 - A bar is evaluated once every asset the bot tracks has it (or 10 minutes after it closed, so a halted pair cannot stall
   a bot).
-- Sizing follows the spec (0.75% risk, position ≤ 30% of equity, rejects notional < 10 USDT).
+- Every entry commits the bot's whole cash allocation; entries below the 10 USDT minimum notional are skipped.
 - Live fills differ from the 4h open used by the signal; P/L is booked from the real fill. Stop slippage is stress-tested
-  at 5× in the risk budget.
+  at 5× when computing the worst-case stop distance.
 - After downtime a position is not checked against its close-based trail for the skipped bars (no replay); the
   resting hard stop and the 180-bar time cap still apply.
 - Deactivating / deleting a bot "now" sells the position for real first; if that sell fails the request errors and the
   position stays managed (the sell is retried automatically).
 
 ## Documentation
-`AGENT.md` architecture and remaining tasks · `schema.sql` locked DB schema (v8) · `openapi.yml` HTTP API ·
+`AGENT.md` architecture and remaining tasks · `schema.sql` locked DB schema (v9) · `openapi.yml` HTTP API ·
 `bot/BOT_SPEC.md` strategy and universe specification.

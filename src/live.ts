@@ -317,7 +317,7 @@ export async function monitorTick(now = Date.now()) {
         continue
       }
 
-      // All-in take-profit: intrabar market exit once the price reaches the net PnL target.
+      // Take-profit: intrabar market exit once the price reaches the net PnL target.
       const bot = getBot(id)
       if (!bot) continue
       const tp = takeProfitPrice(bot, seen)

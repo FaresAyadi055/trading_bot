@@ -83,11 +83,10 @@ test('validation: hand-written parsing, capital and universe config', () => {
   const c = m.v.parseCreate({ name: '  my bot  ', capital: 100 })
   expect(c.name).toBe('my bot')
   expect(c.capital).toBe(100)
-  expect(m.v.parseCreate({ capital: 100, allIn: true }).allIn).toBe(true)
-  expect(m.v.parseCreate({ capital: 100, allIn: true, takeProfitPct: 20 }).takeProfitPct).toBe(20)
-  expect(() => m.v.parseCreate({ capital: 100, allIn: 'yes' })).toThrow()
-  expect(() => m.v.parseCreate({ capital: 100, takeProfitPct: 20 })).toThrow() // take-profit requires all-in
-  expect(() => m.v.parseCreate({ capital: 100, allIn: true, takeProfitPct: 201 })).toThrow()
+  expect(m.v.parseCreate({ capital: 100, takeProfitPct: 20 }).takeProfitPct).toBe(20)
+  expect(m.v.parseCreate({ capital: 100, breakeven: true }).breakeven).toBe(true)
+  expect(() => m.v.parseCreate({ capital: 100, breakeven: 'yes' })).toThrow()
+  expect(() => m.v.parseCreate({ capital: 100, takeProfitPct: 201 })).toThrow()
   expect(m.v.parseUpdate({ takeProfitPct: null }).takeProfitPct).toBeNull()
   expect(m.v.parseUpdate({ takeProfitPct: 0 }).takeProfitPct).toBe(0)
   const e = (() => { try { m.v.parseCreate({ capital: -1 }) } catch (x) { return x } })() as any
@@ -99,34 +98,20 @@ test('validation: hand-written parsing, capital and universe config', () => {
   expect(() => m.v.parseWhen('later')).toThrow()
 })
 
-test('all-in override: whole cash balance, standard ATR stop, persisted flag', () => {
+test('sizing: every entry commits the whole cash allocation, with the standard ATR stop', () => {
   select(['BTCUSDT'])
-  const bot = m.bots.createBot({ name: 'ai', capital: 100, allIn: true })
-  expect(bot.all_in).toBe(true)
-  expect(m.bots.getBot(bot.id)!.all_in).toBe(true)
-  const pend: any = { kind: 'entry', symbol: 'BTCUSDT', strategy: 'A', queuedBar: 1, atr: 1, stopAtr: 3, riskMult: 1, slip: 0.0005 }
+  const bot = m.bots.createBot({ name: 'ai', capital: 100 })
+  const pend: any = { kind: 'entry', symbol: 'BTCUSDT', strategy: 'A', queuedBar: 1, atr: 1, stopAtr: 3, slip: 0.0005 }
   const z = m.engine.sizeEntry(bot, pend, 100)
   expect(z.ok).toBe(true)
   if (!z.ok) return
-  expect(z.notional).toBe(100) // entire cash, not the risk budget or the 30% cap
-  expect(z.stop).toBeCloseTo(97, 10) // the same 3 ATR stop as normal mode
-  expect(z.hard).toBeCloseTo(96.5, 10) // the same 3.5 ATR hard stop
+  expect(z.notional).toBe(100) // entire cash, not a risk budget or a position cap
+  expect(z.stop).toBeCloseTo(97, 10) // 3 ATR initial stop
+  expect(z.hard).toBeCloseTo(96.5, 10) // 3.5 ATR hard stop
   expect(z.stopDist).toBeCloseTo(3.5 + 100 * 0.0005 * 5, 10)
-
-  // the flag is opt-in: a normal bot keeps the risk budget but the exact same stop levels
-  const normal = m.bots.createBot({ name: 'n', capital: 100 })
-  expect(normal.all_in).toBe(false)
-  const n = m.engine.sizeEntry(normal, pend, 100)
-  expect(n.ok).toBe(true)
-  if (n.ok) {
-    expect(n.notional).toBeCloseTo(20, 10)
-    expect(n.stop).toBeCloseTo(z.stop, 10)
-    expect(n.hard).toBeCloseTo(z.hard, 10)
-    expect(n.stopDist).toBeCloseTo(z.stopDist, 10)
-  }
 })
 
-test('all-in uses the same 3 ATR trail and resting stop as a normal bot', () => {
+test('trail: 3 ATR from the highest close, resting stop 0.75 ATR below', () => {
   const makeState = () => {
     const st = m.engine.newBotState(0)
     st.position = {
@@ -141,30 +126,27 @@ test('all-in uses the same 3 ATR trail and resting stop as a normal bot', () => 
     donchian40: 95, donchianLow40: 80, volRatio: 2, persistenceEr: 0.8, relReturn: 0.1, atrPctPctl: 0.5,
     volumeUsdMedian: 1e9, dataOk: true, signalA: false,
   })
-  const run = (allIn: boolean) => {
-    const bot: any = { id: allIn ? 'ai2' : 'n2', name: 'x', assets: ['BTCUSDT'], initial_capital: 100, cash: 0, all_in: allIn, status: 'active', pending_action: [] }
+  const run = () => {
+    const bot: any = { id: 'ai2', name: 'x', assets: ['BTCUSDT'], initial_capital: 100, cash: 0, status: 'active', pending_action: [] }
     const st = makeState()
     for (const r of [bar(100.5, 100.6, 99.5), bar(101, 101.2, 100.4), bar(110, 110.5, 105)])
       m.engine.stepBot(bot, st, new Map([['BTCUSDT', r]]), END, m.types.newFx(), { now: Date.now(), fresh: true })
     return st
   }
-  const ai = run(true)
-  const normal = run(false)
-  expect(ai.position!.stop).toBe(normal.position!.stop)
-  expect(ai.position!.restingStop).toBe(normal.position!.restingStop)
+  const ai = run()
   // the trail starts from entry (no breakeven floor) and never loosens
   expect(ai.position!.stop).toBeCloseTo(107, 10) // highestClose - 3 ATR
   expect(ai.position!.restingStop).toBeCloseTo(106.25, 10) // stop - 0.75 ATR
 })
 
-test('all-in take-profit: intrabar exit at the net target; ignored by normal bots', () => {
+test('take-profit: intrabar exit at the net target', () => {
   const bar = (close: number, high: number, low: number) => ({
     symbol: 'BTCUSDT', t: END, open: close, high, low, close, volume: 1, ema200: 90, atr14: 1,
     donchian40: 95, donchianLow40: 80, volRatio: 2, persistenceEr: 0.8, relReturn: 0.1, atrPctPctl: 0.5,
     volumeUsdMedian: 1e9, dataOk: true, signalA: false,
   })
-  const make = (allIn: boolean, tp: number | null) => {
-    const bot: any = { id: 'tp', name: 'tp', assets: ['BTCUSDT'], initial_capital: 100, cash: 0, all_in: allIn, tp_pct: tp, status: 'active', pending_action: [] }
+  const make = (tp: number | null) => {
+    const bot: any = { id: 'tp', name: 'tp', assets: ['BTCUSDT'], initial_capital: 100, cash: 0, tp_pct: tp, status: 'active', pending_action: [] }
     const st = m.engine.newBotState(0)
     st.position = {
       symbol: 'BTCUSDT', strategy: 'A', entryTs: END, entryFill: 100, qty: 1, notional: 100,
@@ -174,7 +156,7 @@ test('all-in take-profit: intrabar exit at the net target; ignored by normal bot
     return { bot, st }
   }
   // 20% of the 100 USDT entry capital, grossed up for the 0.1% exit fee and 0.1% slip
-  const { bot, st } = make(true, 20)
+  const { bot, st } = make(20)
   const tp = m.engine.takeProfitPrice(bot, st.position)
   expect(tp).toBeCloseTo(120.24, 1)
 
@@ -187,13 +169,8 @@ test('all-in take-profit: intrabar exit at the net target; ignored by normal bot
   expect(sell.exit_reason).toBe('TAKE_PROFIT')
   expect(sell.pnl).toBeCloseTo(20, 1) // the dashboard's "new equity" minus the entry capital
 
-  // a normal bot never takes profit, even if a value somehow reaches the row
-  const n = make(false, 20)
-  expect(m.engine.takeProfitPrice(n.bot, n.st.position)).toBeNull()
-  m.engine.stepBot(n.bot, n.st, new Map([['BTCUSDT', bar(120, 130, 119)]]), END, m.types.newFx(), { now: Date.now(), fresh: true })
-  expect(n.st.position).not.toBeNull()
   // disabled threshold
-  const off = make(true, 0)
+  const off = make(0)
   expect(m.engine.takeProfitPrice(off.bot, off.st.position)).toBeNull()
 })
 
@@ -204,7 +181,7 @@ test('optional stop-to-breakeven: +0.5R floors both stops at net breakeven, then
     volumeUsdMedian: 1e9, dataOk: true, signalA: false,
   })
   const make = (breakeven: boolean) => {
-    const bot: any = { id: 'be', name: 'be', assets: ['BTCUSDT'], initial_capital: 100, cash: 0, all_in: false, tp_pct: null, breakeven, status: 'active', pending_action: [] }
+    const bot: any = { id: 'be', name: 'be', assets: ['BTCUSDT'], initial_capital: 100, cash: 0, tp_pct: null, breakeven, status: 'active', pending_action: [] }
     const st = m.engine.newBotState(0)
     st.position = {
       symbol: 'BTCUSDT', strategy: 'A', entryTs: END, entryFill: 100, qty: 1, notional: 100,
@@ -367,7 +344,7 @@ test('blocked trades: cooldown and the score filter are reported once, with stra
     volRatio: 1.3, persistenceEr: 0.2, relReturn: 0.1, atrPctPctl: 0.5, volumeUsdMedian: 1e9,
     dataOk: true, signalA: false, ...o,
   })
-  const bot: any = { id: 'bb', name: 'blk', assets: ['XUSDT'], initial_capital: 1000, cash: 1000, all_in: false, status: 'active', pending_action: [] }
+  const bot: any = { id: 'bb', name: 'blk', assets: ['XUSDT'], initial_capital: 1000, cash: 1000, status: 'active', pending_action: [] }
   // 1. cooldown blocks a Donchian signal
   let st = newBotState(1000); st.cooldown = 5
   let fx = newFx()

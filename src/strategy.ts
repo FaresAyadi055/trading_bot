@@ -63,7 +63,7 @@ export interface CostMetrics {
 /**
  * Cost gate inputs. `stopDistFrac` must match `sizeEntry()`: the worst-case price risk plus
  * price × slip × stopSlipMult, divided by price. The price risk is hardStopAtr × ATR (the same stop logic for
- * every bot, all-in included). ATR is in price units, so the division by close is required to make cost and risk
+ * every bot). ATR is in price units, so the division by close is required to make cost and risk
  * comparable.
  */
 export function costMetrics(row: { symbol: string; close: number; atr14: number; volumeUsdMedian: number }): CostMetrics {

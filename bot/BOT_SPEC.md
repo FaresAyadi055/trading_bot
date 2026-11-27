@@ -14,9 +14,7 @@
 | stop-to-breakeven | **optional, off by default**: after `maxUnrealizedR ≥ 0.5R`, floor both stops at net breakeven + 0.15 ATR, then let the trail continue up | Protects a winner without waiting for the 4h close |
 | time stop | **`barsHeld ≥ 180`** (keep) | Safety valve only |
 | stagnation exit | **exit at bar 30-40 if max unrealized < +1R** | Frees capital under one-trade-at-a-time |
-| risk multiplier | **1.0 × regimeMult, regimeMult ∈ [0, 1]** | Regime may only scale risk down |
-| sizing | **same formula, `stopDist` = worst-case distance** (hard stop + stop slippage) | Budgeted risk equals the loss you can actually take |
-| position cap | **≤ 25-30% of equity** | Prevents oversized positions on tight stops |
+| sizing | **whole cash per entry** (the bot's capital allocation is the risk budget) | No separate risk % or position cap; the worst-case stop distance defines the loss |
 | stop band gate | **drop**, or make the stop structure-based so it varies | Redundant when the stop is always exactly 3.0 ATR |
 | score weights (A) | **same starting weights**, run ablations | Confirm each term adds value and isn't correlated with another |
 | caps | **breakout term peaks at ~1.0 ATR then declines** (or keep cap plus the 2 ATR gate); volume cap 3.0× | A 3 ATR breakout shouldn't score the same as a 1 ATR one |
