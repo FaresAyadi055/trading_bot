@@ -84,7 +84,12 @@ test('validation: hand-written parsing, capital and universe config', () => {
   expect(c.name).toBe('my bot')
   expect(c.capital).toBe(100)
   expect(m.v.parseCreate({ capital: 100, allIn: true }).allIn).toBe(true)
+  expect(m.v.parseCreate({ capital: 100, allIn: true, takeProfitPct: 20 }).takeProfitPct).toBe(20)
   expect(() => m.v.parseCreate({ capital: 100, allIn: 'yes' })).toThrow()
+  expect(() => m.v.parseCreate({ capital: 100, takeProfitPct: 20 })).toThrow() // take-profit requires all-in
+  expect(() => m.v.parseCreate({ capital: 100, allIn: true, takeProfitPct: 201 })).toThrow()
+  expect(m.v.parseUpdate({ takeProfitPct: null }).takeProfitPct).toBeNull()
+  expect(m.v.parseUpdate({ takeProfitPct: 0 }).takeProfitPct).toBe(0)
   const e = (() => { try { m.v.parseCreate({ capital: -1 }) } catch (x) { return x } })() as any
   expect(e.status).toBe(400)
   expect(e.issues.length).toBeGreaterThanOrEqual(1)
@@ -150,6 +155,46 @@ test('all-in uses the same 3 ATR trail and resting stop as a normal bot', () => 
   // the trail starts from entry (no breakeven floor) and never loosens
   expect(ai.position!.stop).toBeCloseTo(107, 10) // highestClose - 3 ATR
   expect(ai.position!.restingStop).toBeCloseTo(106.25, 10) // stop - 0.75 ATR
+})
+
+test('all-in take-profit: intrabar exit at the net target; ignored by normal bots', () => {
+  const bar = (close: number, high: number, low: number) => ({
+    symbol: 'BTCUSDT', t: END, open: close, high, low, close, volume: 1, ema200: 90, atr14: 1,
+    donchian40: 95, donchianLow40: 80, volRatio: 2, persistenceEr: 0.8, relReturn: 0.1, atrPctPctl: 0.5,
+    volumeUsdMedian: 1e9, dataOk: true, signalA: false,
+  })
+  const make = (allIn: boolean, tp: number | null) => {
+    const bot: any = { id: 'tp', name: 'tp', assets: ['BTCUSDT'], initial_capital: 100, cash: 0, all_in: allIn, tp_pct: tp, status: 'active', pending_action: [] }
+    const st = m.engine.newBotState(0)
+    st.position = {
+      symbol: 'BTCUSDT', strategy: 'A', entryTs: END, entryFill: 100, qty: 1, notional: 100,
+      initialStop: 97, stop: 97, hardStop: 96.5, restingStop: 96.5, highestClose: 100, highestHigh: 100,
+      ratcheted: false, barsHeld: 1, riskUsdt: 3.5, maxUnrealizedR: 0, slip: 0.001,
+    }
+    return { bot, st }
+  }
+  // 20% of the 100 USDT entry capital, grossed up for the 0.1% exit fee and 0.1% slip
+  const { bot, st } = make(true, 20)
+  const tp = m.engine.takeProfitPrice(bot, st.position)
+  expect(tp).toBeCloseTo(120.24, 1)
+
+  const fx = m.types.newFx()
+  m.engine.stepBot(bot, st, new Map([['BTCUSDT', bar(119, 120.1, 118)]]), END, fx, { now: Date.now(), fresh: true })
+  expect(st.position).not.toBeNull() // high stayed below the target
+  m.engine.stepBot(bot, st, new Map([['BTCUSDT', bar(120, 121, 119)]]), END + BAR, fx, { now: Date.now(), fresh: true })
+  expect(st.position).toBeNull()
+  const sell = fx.tx.find((t: any) => t.action === 'SELL')!
+  expect(sell.exit_reason).toBe('TAKE_PROFIT')
+  expect(sell.pnl).toBeCloseTo(20, 1) // the dashboard's "new equity" minus the entry capital
+
+  // a normal bot never takes profit, even if a value somehow reaches the row
+  const n = make(false, 20)
+  expect(m.engine.takeProfitPrice(n.bot, n.st.position)).toBeNull()
+  m.engine.stepBot(n.bot, n.st, new Map([['BTCUSDT', bar(120, 130, 119)]]), END, m.types.newFx(), { now: Date.now(), fresh: true })
+  expect(n.st.position).not.toBeNull()
+  // disabled threshold
+  const off = make(true, 0)
+  expect(m.engine.takeProfitPrice(off.bot, off.st.position)).toBeNull()
 })
 
 test('symbols: unknown pairs are rejected, valid ones accepted', async () => {

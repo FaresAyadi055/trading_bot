@@ -174,6 +174,32 @@ test('stop monitor: resting hard stop fills on the exchange and books real P/L; 
   expect(ex.free.BTC).toBeCloseTo(0, 8)
 })
 
+test('take-profit: the 15s monitor sells an all-in position once the price reaches the net target', async () => {
+  const bot = m.bots.createBot({ name: 'tp', capital: 1000, allIn: true, takeProfitPct: 20 }, await m.cap.fetchFree())
+  bot.assets = ['BTCUSDT']; m.bots.saveBot(bot)
+  pendingEntry(bot.id)
+  await m.live.executeBot(bot.id, T())
+  const { st } = m.bots.loadState(bot.id)
+  expect(st.position).not.toBeNull()
+  const tp = m.engine.takeProfitPrice(m.bots.getBot(bot.id), st.position)
+  expect(tp).not.toBeNull()
+  if (tp == null) return
+  expect(tp).toBeGreaterThan(st.position.entryFill)
+  ex.price.BTCUSDT = tp - 0.5
+  await m.live.monitorTick(T())
+  expect(m.bots.loadState(bot.id).st.position).not.toBeNull() // below target: no exit
+  ex.price.BTCUSDT = tp + 0.5
+  await m.live.monitorTick(T())
+  const after = m.bots.loadState(bot.id)
+  expect(after.st.position).toBeNull()
+  expect(after.st.exitNow).toBeUndefined()
+  const sell = m.db.query("SELECT * FROM transactions WHERE bot_id=? AND action='SELL'").get(bot.id) as any
+  expect(sell.exit_reason).toBe('TAKE_PROFIT')
+  expect(sell.pnl).toBeGreaterThan(0)
+  expect(m.bots.getBot(bot.id).cash).toBeCloseTo(ex.free.USDT, 6)
+  expect(ex.free.BTC).toBeCloseTo(0, 8)
+})
+
 test('same symbol on two bots: a stop fill is booked once and never sells the other bot’s coins', async () => {
   const a = await create(500)
   const b = await create(500)

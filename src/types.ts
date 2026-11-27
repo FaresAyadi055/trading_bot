@@ -73,6 +73,8 @@ export interface BotRow {
   cash: number
   /** Create-time override: whole cash per entry; the stop/trail logic is the same as a normal bot. */
   all_in: boolean
+  /** All-in only: optional take-profit threshold as a percentage of the entry capital (e.g. 20 = +20%); null/0 = off. */
+  tp_pct: number | null
   status: 'active' | 'inactive'
   pending_action: PendingAction[]
   created_at: number

@@ -12,7 +12,7 @@
 import { barIndex, barOpen, BAR_MS, LIVE_BAR_MAX_AGE_MS } from './time'
 import { tx } from './db'
 import { config } from './config'
-import { applyLiveEntry, closePosition, rejectEntry, sizeEntry } from './engine'
+import { applyLiveEntry, closePosition, rejectEntry, sizeEntry, takeProfitPrice } from './engine'
 import { applyPending, getBot, listBots, loadState, need, saveBot, saveState, writeFx } from './bots'
 import { fetchBalances, ledger, snapshot } from './capital'
 import { getExchange, baseAsset, type Fill, type OrderState } from './exchange'
@@ -298,19 +298,41 @@ export async function monitorTick(now = Date.now()) {
     for (const { id, st } of live) {
       const seen = st.position!
       const px = prices[seen.symbol]
-      if (!(px > 0) || !(px <= seen.restingStop)) continue
+      if (!(px > 0)) continue
       if (busy.has(id)) continue // an order is already in flight for this bot
-      // Re-read right before writing: the runner may have processed a bar while prices were fetched.
+
+      // Stop first: if a bar somehow crosses both levels, the protective side wins.
+      if (px <= seen.restingStop) {
+        // Re-read right before writing: the runner may have processed a bar while prices were fetched.
+        const { st: cur, last } = loadState(id)
+        const pos = cur.position
+        if (!pos || pos.symbol !== seen.symbol || pos.entryTs !== seen.entryTs || cur.exitNow) continue
+        if (!(px <= pos.restingStop)) continue
+        const t = barOpen(now)
+        cur.exitNow = { reason: pos.ratcheted ? 'STOP' : 'HARD_STOP', bar: barIndex(t), t }
+        const fx = newFx()
+        fx.events.push({ ts: now, kind: 'exit_triggered', symbol: pos.symbol, detail: `price ${px} <= resting stop ${pos.restingStop}` })
+        tx(() => { saveState(id, cur, last); writeFx(id, fx) }) // persist the intent BEFORE the order: a crash cannot lose it
+        await executeBot(id, now).catch((e) => console.error('[live] stop sell', id, e))
+        continue
+      }
+
+      // All-in take-profit: intrabar market exit once the price reaches the net PnL target.
+      const bot = getBot(id)
+      if (!bot) continue
+      const tp = takeProfitPrice(bot, seen)
+      if (tp == null || !(px >= tp)) continue
       const { st: cur, last } = loadState(id)
       const pos = cur.position
       if (!pos || pos.symbol !== seen.symbol || pos.entryTs !== seen.entryTs || cur.exitNow) continue
-      if (!(px <= pos.restingStop)) continue
+      const tpNow = takeProfitPrice(bot, pos)
+      if (tpNow == null || !(px >= tpNow)) continue
       const t = barOpen(now)
-      cur.exitNow = { reason: pos.ratcheted ? 'STOP' : 'HARD_STOP', bar: barIndex(t), t }
+      cur.exitNow = { reason: 'TAKE_PROFIT', bar: barIndex(t), t }
       const fx = newFx()
-      fx.events.push({ ts: now, kind: 'exit_triggered', symbol: pos.symbol, detail: `price ${px} <= resting stop ${pos.restingStop}` })
-      tx(() => { saveState(id, cur, last); writeFx(id, fx) }) // persist the intent BEFORE the order: a crash cannot lose it
-      await executeBot(id, now).catch((e) => console.error('[live] stop sell', id, e))
+      fx.events.push({ ts: now, kind: 'exit_triggered', symbol: pos.symbol, detail: `price ${px} >= take-profit ${tpNow}` })
+      tx(() => { saveState(id, cur, last); writeFx(id, fx) })
+      await executeBot(id, now).catch((e) => console.error('[live] take-profit sell', id, e))
     }
   } finally { monitoring = false }
 }

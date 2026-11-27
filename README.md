@@ -101,6 +101,12 @@ the 0.75% risk budget, the 30% position cap and the $10 minimum notional. The st
 the same as a normal bot (3 ATR initial stop, 3.5 ATR hard stop, 3 ATR close trail from entry, resting stop 0.75 ATR
 below the trail), so only the position size changes. Only sensible for capital that is meant to be fully exposed.
 
+**Take-profit** (all-in bots only, optional): a PnL threshold as a percentage of the entry capital. When creating or
+editing an all-in bot the dashboard shows a slider; the equity readout above it is the base capital (current cash while
+flat, the entry capital while in a trade) plus the selected PnL. The bot exits at market as soon as the position reaches
+that net target (the threshold is grossed up for the exit fee and slippage). Set it to 0 to disable. The threshold is
+checked intrabar by the 15s price monitor and again on every closed bar; editing it also applies to an open trade.
+
 ## Security
 - Plaintext API traffic from public addresses is refused (`FORCE_HTTPS`) and page requests redirect to HTTPS.
   Loopback and private LAN addresses (for example `http://raspberrypi.local:3000`) are exempt. Forwarded headers are
@@ -172,5 +178,5 @@ credentials are absent. `MODE=test` never reads `BINANCE_API_KEY` / `BINANCE_API
   position stays managed (the sell is retried automatically).
 
 ## Documentation
-`AGENT.md` architecture and remaining tasks · `schema.sql` locked DB schema (v6) · `openapi.yml` HTTP API ·
+`AGENT.md` architecture and remaining tasks · `schema.sql` locked DB schema (v7) · `openapi.yml` HTTP API ·
 `bot/BOT_SPEC.md` strategy and universe specification.

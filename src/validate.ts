@@ -27,7 +27,17 @@ function when(v: unknown, issues: Issue[]): When | undefined {
   return v as When
 }
 
-export interface CreateInput { name?: string; capital: number; active?: boolean; allIn?: boolean }
+/** Take-profit threshold: percentage of entry capital, 0..200 (0 = disabled). */
+const TAKE_PROFIT_MAX_PCT = 200
+function takeProfitPct(v: unknown, issues: Issue[], path = 'takeProfitPct'): number | undefined {
+  if (typeof v !== 'number' || !Number.isFinite(v) || v < 0 || v > TAKE_PROFIT_MAX_PCT) {
+    issues.push({ path, message: `must be a number between 0 and ${TAKE_PROFIT_MAX_PCT} (percent of entry capital; 0 disables it)` })
+    return
+  }
+  return v
+}
+
+export interface CreateInput { name?: string; capital: number; active?: boolean; allIn?: boolean; takeProfitPct?: number }
 export function parseCreate(b: unknown): CreateInput {
   const issues: Issue[] = []
   if (!isObj(b)) return invalid([{ path: '', message: 'body must be a JSON object' }])
@@ -36,11 +46,14 @@ export function parseCreate(b: unknown): CreateInput {
   if (b.capital === undefined) issues.push({ path: 'capital', message: 'required' }); else out.capital = capital(b.capital, issues)
   if (b.active !== undefined) { if (typeof b.active !== 'boolean') issues.push({ path: 'active', message: 'must be a boolean' }); else out.active = b.active }
   if (b.allIn !== undefined) { if (typeof b.allIn !== 'boolean') issues.push({ path: 'allIn', message: 'must be a boolean' }); else out.allIn = b.allIn }
+  if (b.takeProfitPct !== undefined) out.takeProfitPct = takeProfitPct(b.takeProfitPct, issues)
+  if ((out.takeProfitPct ?? 0) > 0 && out.allIn !== true)
+    issues.push({ path: 'takeProfitPct', message: 'requires allIn: true' })
   if (issues.length) invalid(issues)
   return out as CreateInput
 }
 
-export interface UpdateInput { name?: string; capital?: number; when?: When }
+export interface UpdateInput { name?: string; capital?: number; when?: When; takeProfitPct?: number | null }
 export function parseUpdate(b: unknown): UpdateInput {
   const issues: Issue[] = []
   if (!isObj(b)) return invalid([{ path: '', message: 'body must be a JSON object' }])
@@ -48,6 +61,10 @@ export function parseUpdate(b: unknown): UpdateInput {
   if (b.name !== undefined) out.name = name(b.name, issues)
   if (b.capital !== undefined) out.capital = capital(b.capital, issues)
   if (b.when !== undefined) out.when = when(b.when, issues)
+  if (b.takeProfitPct !== undefined) {
+    if (b.takeProfitPct === null) out.takeProfitPct = null
+    else out.takeProfitPct = takeProfitPct(b.takeProfitPct, issues)
+  }
   if (issues.length) invalid(issues)
   return out
 }

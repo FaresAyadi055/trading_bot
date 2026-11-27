@@ -169,7 +169,7 @@ function botCard(b){
   return `<div class="card" data-id="${b.id}">
     <div class="row" style="justify-content:space-between">
       <div class="row"><strong>${esc(b.name)}</strong><span class="mut">#${b.id}</span>
-        <span class="badge ${b.status==='active'?'on':'off'}">${b.status}</span><span class="badge">${b.mode}</span>${b.allIn?'<span class="badge wait" title="whole cash balance per entry; normal ATR stop and trail">all-in</span>':''}
+        <span class="badge ${b.status==='active'?'on':'off'}">${b.status}</span><span class="badge">${b.mode}</span>${b.allIn?'<span class="badge wait" title="whole cash balance per entry; normal ATR stop and trail">all-in</span>':''}${b.allIn&&b.takeProfitPct?`<span class="badge wait" title="auto-exit at +${fmt(b.takeProfitPct,1)}% of entry capital">TP +${fmt(b.takeProfitPct,1)}%</span>`:''}
         ${b.assets.slice(0,8).map(a=>`<span class="badge ${b.tracking.paused.includes(a)?'wait':''}" title="${b.tracking.paused.includes(a)?'not pulled while the bot is in a trade':''}">${a.replace('USDT','')}</span>`).join('')}${b.assets.length>8?`<span class="badge">+${b.assets.length-8}</span>`:''} ${pend}</div>
       <div class="row">
         ${b.status==='active'?`<button data-act="deactivate" data-id="${b.id}">Deactivate…</button>`:`<button class="pri" data-act="activate" data-id="${b.id}">Activate</button>`}
@@ -184,7 +184,7 @@ function botCard(b){
       <div><div class="k">Total P/L</div><div class="v ${cls(pnl)}">${sgn(pnl)} (${sgn(pct)}%)</div></div>
       <div><div class="k">Cash</div><div class="v">${fmt(b.cash)}</div></div>
       <div><div class="k">Capital base</div><div class="v">${fmt(b.initialCapital)}</div></div>
-      <div><div class="k">Position</div><div class="v" style="font-size:14px">${p?`${p.symbol} ${SN[p.strategy]} (${p.strategy}) · ${fmt(p.qty,6)} @ ${fmt(p.entryFill,4)}<br><span class="${cls(u)}">${sgn(u)} unrealized</span> · stop ${fmt(p.stop,4)}`:b.pendingOrder?`${esc(b.pendingOrder.kind)} queued for ${b.pendingOrder.symbol} (${SN[b.pendingOrder.strategy]})`:'<span class="mut">flat</span>'}</div></div>
+      <div><div class="k">Position</div><div class="v" style="font-size:14px">${p?`${p.symbol} ${SN[p.strategy]} (${p.strategy}) · ${fmt(p.qty,6)} @ ${fmt(p.entryFill,4)}<br><span class="${cls(u)}">${sgn(u)} unrealized</span> · stop ${fmt(p.stop,4)}${b.takeProfitPrice?` · TP ${fmt(b.takeProfitPrice,4)}`:''}`:b.pendingOrder?`${esc(b.pendingOrder.kind)} queued for ${b.pendingOrder.symbol} (${SN[b.pendingOrder.strategy]})`:'<span class="mut">flat</span>'}</div></div>
     </div>${more}</div>`;
 }
 function render(){
@@ -234,13 +234,55 @@ document.addEventListener('click',async(e)=>{
   try{
     if(act==='logout'){localStorage.removeItem('tb_token');token='';render()}
     else if(act==='create')modal(`<h3 style="margin-top:0">New bot</h3><label>Name (optional)</label><input id="n" style="width:100%"><label>Trading universe — the dynamic filter selects ${universe?.selected?.length??0} asset(s) right now; the bot follows it automatically (one trade at a time, best signal wins)</label><label>Capital (USDT)${room()}</label><input id="c" type="number" min="1" step="0.01" inputmode="decimal" value="1000" style="width:100%">
-      <label style="display:flex;align-items:flex-start;gap:8px;margin-top:14px;cursor:pointer"><input id="ai" type="checkbox" style="width:auto;margin-top:3px"><span><strong>All-in override</strong><br><span class="mut" style="font-size:12px">Use the entire cash balance on every entry. The stop-loss and trailing stop are identical to normal mode (3 ATR initial, 3.5 ATR hard, 3 ATR trail). Bypasses the 0.75% risk budget, the 30% position cap and the $10 minimum notional.</span></span></label>`,
-      ()=>api('POST','/bots',{name:dlg.querySelector('#n').value||undefined,capital:+dlg.querySelector('#c').value,allIn:dlg.querySelector('#ai').checked}),'Create');
+      <label style="display:flex;align-items:flex-start;gap:8px;margin-top:14px;cursor:pointer"><input id="ai" type="checkbox" style="width:auto;margin-top:3px"><span><strong>All-in override</strong><br><span class="mut" style="font-size:12px">Use the entire cash balance on every entry. The stop-loss and trailing stop are identical to normal mode (3 ATR initial, 3.5 ATR hard, 3 ATR trail). Bypasses the 0.75% risk budget, the 30% position cap and the $10 minimum notional.</span></span></label>
+      <div id="tpwrap" style="display:none;margin-top:14px;border-top:1px solid var(--line);padding-top:10px">
+        <div class="row" style="justify-content:space-between;align-items:baseline">
+          <div><div class="k">New equity at take-profit</div><div class="v" id="tpeq">–</div></div>
+          <div style="text-align:right"><div class="k">Take-profit PnL</div><div class="v up" id="tppnl">–</div></div>
+        </div>
+        <label style="margin-top:8px">Take-profit threshold — <span id="tpval">off</span></label>
+        <input id="tp" type="range" min="0" max="200" step="1" value="0" style="width:100%">
+        <div class="mut" style="font-size:12px">Auto-exits when the position reaches this PnL. 0 = disabled. Base: current capital.</div>
+      </div>`,
+      ()=>api('POST','/bots',{name:dlg.querySelector('#n').value||undefined,capital:+dlg.querySelector('#c').value,allIn:dlg.querySelector('#ai').checked,takeProfitPct:dlg.querySelector('#ai').checked?+dlg.querySelector('#tp').value:0}),'Create',
+      ()=>{
+        const ai=dlg.querySelector('#ai'),tp=dlg.querySelector('#tp'),wrap=dlg.querySelector('#tpwrap'),cap=dlg.querySelector('#c');
+        const sync=()=>{
+          wrap.style.display=ai.checked?'block':'none';
+          const pct=+tp.value,base=Math.max(0,+cap.value||0);
+          dlg.querySelector('#tpval').textContent=pct?`+${pct}%`:'off';
+          dlg.querySelector('#tppnl').textContent=pct?`+${fmt(base*pct/100)} USDT`:'–';
+          dlg.querySelector('#tpeq').textContent=pct?fmt(base*(1+pct/100))+' USDT':'–';
+        };
+        ai.onchange=sync;tp.oninput=sync;cap.oninput=sync;sync();
+      });
     else if(act==='activate'){await api('POST','/bots/'+id+'/activate');refresh()}
     else if(act==='deactivate')modal(`<h3 style="margin-top:0">Deactivate ${esc(b.name)}</h3><label>When</label><select id="w" style="width:100%"><option value="after_exit">After the current trade exits${b.position?'':' (flat → immediate)'}</option><option value="now">Now (closes any open position at market)</option></select>`,
       ()=>api('POST','/bots/'+id+'/deactivate',{when:dlg.querySelector('#w').value}),'Deactivate');
-    else if(act==='edit')modal(`<h3 style="margin-top:0">Edit ${esc(b.name)}</h3><label>Name</label><input id="n" value="${esc(b.name)}" style="width:100%"><label>Capital base (USDT) — applied when flat; an increase must fit the unallocated capital${room()}</label><input id="c" type="number" min="1" step="0.01" inputmode="decimal" value="${b.initialCapital}" style="width:100%">`,
-      ()=>{const body={name:dlg.querySelector('#n').value};const c=+dlg.querySelector('#c').value;if(c!==b.initialCapital)body.capital=c;return api('PATCH','/bots/'+id,body)},'Save');
+    else if(act==='edit')modal(`<h3 style="margin-top:0">Edit ${esc(b.name)}</h3><label>Name</label><input id="n" value="${esc(b.name)}" style="width:100%"><label>Capital base (USDT) — applied when flat; an increase must fit the unallocated capital${room()}</label><input id="c" type="number" min="1" step="0.01" inputmode="decimal" value="${b.initialCapital}" style="width:100%">
+      ${b.allIn?`<div style="margin-top:14px;border-top:1px solid var(--line);padding-top:10px">
+        <div class="row" style="justify-content:space-between;align-items:baseline">
+          <div><div class="k">New equity at take-profit</div><div class="v" id="tpeq">–</div></div>
+          <div style="text-align:right"><div class="k">Take-profit PnL</div><div class="v up" id="tppnl">–</div></div>
+        </div>
+        <label style="margin-top:8px">Take-profit threshold — <span id="tpval">off</span></label>
+        <input id="tp" type="range" min="0" max="200" step="1" value="${Math.round(b.takeProfitPct||0)}" style="width:100%">
+        <div class="mut" style="font-size:12px">Auto-exits when the position reaches this PnL (applies to an open trade too). 0 = disabled. Base: <span id="tpbase">current cash</span>.</div>
+      </div>`:''}`,
+      ()=>{const body={name:dlg.querySelector('#n').value};const c=+dlg.querySelector('#c').value;if(c!==b.initialCapital)body.capital=c;if(b.allIn)body.takeProfitPct=+dlg.querySelector('#tp').value;return api('PATCH','/bots/'+id,body)},'Save',
+      ()=>{
+        const tp=dlg.querySelector('#tp'),cap=dlg.querySelector('#c');
+        if(!tp)return;
+        const sync=()=>{
+          const pct=+tp.value;
+          const base=b.position?b.position.notional:Math.max(0,b.cash+(+cap.value||0)-b.initialCapital);
+          dlg.querySelector('#tpval').textContent=pct?`+${pct}%`:'off';
+          dlg.querySelector('#tppnl').textContent=pct?`+${fmt(base*pct/100)} USDT`:'–';
+          dlg.querySelector('#tpeq').textContent=pct?fmt(base*(1+pct/100))+' USDT':'–';
+          dlg.querySelector('#tpbase').textContent=b.position?'entry capital':'current cash';
+        };
+        tp.oninput=sync;cap.oninput=sync;sync();
+      });
     else if(act==='delete')modal(`<h3 style="margin-top:0">Delete ${esc(b.name)}?</h3><p class="mut">All of its data (portfolio, logs, state) is removed permanently.</p><label>When</label><select id="w" style="width:100%"><option value="after_exit">After the current trade exits</option><option value="now">Now</option></select>`,
       ()=>api('DELETE','/bots/'+id+'?when='+dlg.querySelector('#w').value),'Delete');
     else if(act==='capital-refresh'){capital=await api('GET','/capital?fresh=1');render()}

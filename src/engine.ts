@@ -113,6 +113,19 @@ export function sizeEntry(bot: BotRow, pend: NonNullable<BotState['pending']>, f
   return { ok: true, notional, stop, hard, stopDist }
 }
 
+/**
+ * All-in take-profit trigger price (null when disabled). The target is a percentage of the entry capital
+ * (`position.notional`, the USDT actually committed at entry). The price is grossed up for the exit fee and
+ * slippage, so selling at it returns `notional * (1 + pct/100)` in cash — the equity shown on the dashboard.
+ */
+export function takeProfitPrice(bot: BotRow, pos: Position): number | null {
+  if (!bot.all_in || !(bot.tp_pct && bot.tp_pct > 0) || !(pos.qty > 0)) return null
+  const target = pos.notional * (1 + bot.tp_pct / 100)
+  const netFactor = (1 - P.fee) * (1 - pos.slip)
+  if (!(target > 0) || !(netFactor > 0)) return null
+  return target / (pos.qty * netFactor)
+}
+
 /** Book an opened position (shared by the simulated fill and the real exchange fill). */
 function openPosition(bot: BotRow, st: BotState, fx: Fx, o: StepOpts, t: number, pend: NonNullable<BotState['pending']>,
   p: { fill: number; notional: number; qty: number; fee: number; stop: number; hard: number; stopDist: number; high: number; close: number; slip: number; orderRef?: string }) {
@@ -166,6 +179,15 @@ function manage(bot: BotRow, st: BotState, fx: Fx, o: StepOpts, i: number, t: nu
   if (Number.isFinite(pos.restingStop) && l <= pos.restingStop) {
     const level = op <= pos.restingStop ? op : pos.restingStop
     closePosition(bot, st, fx, o, i, t, level * (1 - pos.slip * P.stopSlipMult), pos.ratcheted ? 'STOP' : 'HARD_STOP')
+    return
+  }
+  // 1b. all-in take-profit: intrabar exit when the high reaches the net target (stop wins if both are hit).
+  // In live mode this only sets exitNow; src/live.ts sells at market. The bar-close check is a backstop for
+  // the 15s price monitor, and the actual fill path for backtests / pure-engine runs.
+  const tp = takeProfitPrice(bot, pos)
+  if (tp != null && h >= tp) {
+    const level = op >= tp ? op : tp
+    closePosition(bot, st, fx, o, i, t, level * (1 - pos.slip), 'TAKE_PROFIT')
     return
   }
   // safety: features unavailable -> keep the position protected by the resting stop and the time cap, do not ratchet

@@ -5,7 +5,7 @@ import { newBotState, newDay } from './engine'
 import { barIndex } from './time'
 import type { BotState, Position } from './types'
 
-export const SCHEMA_VERSION = 6
+export const SCHEMA_VERSION = 7
 
 export function migrate(db: Database, from: number): void {
   if (from < 2) v1ToV2(db)
@@ -13,6 +13,7 @@ export function migrate(db: Database, from: number): void {
   if (from < 4) v3ToV4(db)
   if (from < 5) v4ToV5(db)
   if (from < 6) v5ToV6(db)
+  if (from < 7) v6ToV7(db)
   db.query("INSERT INTO meta(key,value) VALUES('schema_version',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value").run(String(SCHEMA_VERSION))
 }
 
@@ -116,4 +117,10 @@ function v4ToV5(_db: Database) {}
 function v5ToV6(db: Database) {
   const has = db.query("SELECT 1 FROM pragma_table_info('bots') WHERE name='all_in'").get()
   if (!has) db.exec('ALTER TABLE bots ADD COLUMN all_in INTEGER NOT NULL DEFAULT 0')
+}
+
+/** v7 (all-in take-profit): optional PnL target, stored as a percentage of the entry capital. */
+function v6ToV7(db: Database) {
+  const has = db.query("SELECT 1 FROM pragma_table_info('bots') WHERE name='tp_pct'").get()
+  if (!has) db.exec('ALTER TABLE bots ADD COLUMN tp_pct REAL')
 }
