@@ -1,4 +1,4 @@
-# AGENTS.md — project status, architecture and remaining tasks (Donchian-only, schema v7)
+# AGENTS.md — project status, architecture and remaining tasks (Donchian-only, schema v8)
 
 Read `README.md` first. Strategy + universe source of truth: `bot/BOT_SPEC.md` (Donchian-40 / EMA200, locked
 configuration). Keep this file current when you change anything.
@@ -30,10 +30,10 @@ bun run tunnel           # standalone tunnel (the app starts it automatically wh
 | Runner | `src/runner.ts` | On `cycleDone`: upsert candles (rolling window), per bot evaluate the live bar(s) (`processBot`; bars older than `LIVE_BAR_MAX_AGE_MS` = 15 min are dropped by `skipStaleBars`, never replayed), persist atomically per bar, refresh `symbol_features`, GC. On `cycleDone` the app then calls `executeAll()`. |
 | Features | `src/features.ts`, `src/indicators.ts` | EMA200 (`adjust=False`, `min_periods=400`), Wilder ATR14, Donchian-40 (current bar excluded, O(n) deque), vol SMA20, Kaufman ER-20, rel. return 60, ATR percentile, median USD volume, `dataOk` (≥400 contiguous finite bars), Donchian signal (breakout + EMA + volume 1.5–5× + 2 ATR extension gate). |
 | Strategy | `src/strategy.ts`, `src/params.ts` | Score (breakout capped at ~1 ATR), cost/edge gates, cross-section rank, regime engine. All constants in `params.ts` (locked values from BOT_SPEC). |
-| Engine | `src/engine.ts` | `stepBot`: pipeline (regime → pause/cooldown → pending order at the open → manage position → scan → bookkeeping). Sizing with the worst-case stop distance (hard stop + 5× stop slippage), 30% position cap, fees, R accounting, protections, resting-stop ratchet, stagnation exit, time stop, optional all-in take-profit (`takeProfitPrice`, net of exit fee/slip, intrabar `TAKE_PROFIT` exit). Pure function of (bot, state, rows). Two paths: **simulated** (unit tests) and `live` (`StepOpts.live`): the engine only decides; `applyLiveEntry` / `closePosition(..., real fill)` book what `live.ts` actually got from the exchange. |
+| Engine | `src/engine.ts` | `stepBot`: pipeline (regime → pause/cooldown → pending order at the open → manage position → scan → bookkeeping). Sizing with the worst-case stop distance (hard stop + 5× stop slippage), 30% position cap, fees, R accounting, protections, resting-stop ratchet, stagnation exit, time stop, optional all-in take-profit (`takeProfitPrice`, net of exit fee/slip, intrabar `TAKE_PROFIT` exit), optional per-bot stop-to-breakeven (`breakevenPrice`; after +0.5R floor both stops at net breakeven + 0.15 ATR, then trail up). Pure function of (bot, state, rows). Two paths: **simulated** (unit tests) and `live` (`StepOpts.live`): the engine only decides; `applyLiveEntry` / `closePosition(..., real fill)` book what `live.ts` actually got from the exchange. |
 | Bot service | `src/bots.ts`, `src/validate.ts` | Create/edit/activate/deactivate/delete, wait-for-exit pending actions, views, JSON export, `neededSymbols()`, universe→bot snapshot sync, GC; hand-written request validation. Assets are no longer user-editable. |
 | Notifications | `src/messages.ts`, `src/summary.ts`, `src/notify.ts` | Messages are composed when the event happens and written to the `notifications` outbox in the same transaction as the bar; `flushNotifications` delivers and deletes them. Daily summary builder. |
-| Schema | `schema.sql`, `src/schema.ts`, `src/migrate.ts` | Locked schema v7 (`universe`, paper tables, `bots.all_in`, `bots.tp_pct`), applied idempotently; v1–v6 databases are upgraded in place. |
+| Schema | `schema.sql`, `src/schema.ts`, `src/migrate.ts` | Locked schema v8 (`universe`, paper tables, `bots.all_in`, `bots.tp_pct`, `bots.breakeven`), applied idempotently; v1–v7 databases are upgraded in place. |
 | Dashboard | `public/index.html` | Vanilla client-side rendering; Bearer token in localStorage; LIVE/TEST badge, dynamic-universe panel (selection, max size, refresh), capital panel (`/api/capital`), live prices fetched directly from Binance. No manual asset picker. |
 
 Recovery: all state is in SQLite (WAL). Every processed bar commits bot cash + `bot_state` + transactions + events +
@@ -68,6 +68,9 @@ everything it owns. `notifications` is a transient outbox.
 - Spot key with *Reading* + *Spot trading*, no withdrawals, IP whitelist.
 - **Resting stop on the exchange** (`STOP_LOSS`, `STOP_LOSS_LIMIT` fallback) at `max(hardStop, trailStop − 0.75 ATR)`.
   The monitor reconciles fills/cancels, recreates a missing order and keeps a market-sell backstop.
+- **Optional stop-to-breakeven** (`bots.breakeven`): after `maxUnrealizedR >= 0.5`, the engine floors both `stop` and
+  `restingStop` at `breakevenPrice(pos) + 0.15 ATR`. The floor is a ratchet, so the exchange order is replaced and the
+  stop continues to trail up normally once the trail is above the floor. Existing bots default to off (v8 migration).
 - Capital ledger invariant: `Σ bot cash ≤ free USDT` at all times; every allocation increase is checked against a fresh
   balance and inserted synchronously (no await between check and write). Inactive bots keep their cash reserved.
   Fail closed when the balance is unreadable.

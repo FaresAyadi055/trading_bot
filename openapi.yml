@@ -69,6 +69,8 @@ components:
         allIn: { type: boolean, description: 'create-time override: whole cash balance per entry; stop-loss and trailing stop are the same as a normal bot' }
         takeProfitPct: { type: number, nullable: true, description: 'all-in only: auto-exit threshold as a percentage of entry capital (e.g. 20 = +20%); null/0 = disabled' }
         takeProfitPrice: { type: number, nullable: true, description: 'take-profit trigger price of the open position (null when flat or disabled)' }
+        breakeven: { type: boolean, description: 'optional stop-to-breakeven: after +0.5R of unrealized profit, floor both stops at net breakeven + 0.15 ATR, then trail up' }
+        breakevenArmed: { type: boolean, description: 'true when the open position has reached the breakeven trigger and the stops are floored at net breakeven' }
         initialCapital: { type: number, description: USDT capital base }
         cash: { type: number }
         equity: { type: number, description: cash + open position marked at the last stored close }
@@ -312,6 +314,7 @@ paths:
                 active: { type: boolean, default: true }
                 allIn: { type: boolean, default: false, description: 'size every entry with the whole cash balance; the stop-loss and trailing stop are the same as a normal bot' }
                 takeProfitPct: { type: number, minimum: 0, maximum: 200, description: 'all-in only: auto-exit when the position reaches this PnL (% of entry capital); 0 = disabled' }
+                breakeven: { type: boolean, default: false, description: 'optional: floor both stops at net breakeven after +0.5R of unrealized profit, then trail up' }
       responses:
         '201': { description: Created, content: { application/json: { schema: { $ref: '#/components/schemas/Bot' } } } }
         '400': { $ref: '#/components/responses/Invalid' }
@@ -342,6 +345,7 @@ paths:
                 capital: { type: number }
                 when: { $ref: '#/components/schemas/When' }
                 takeProfitPct: { type: number, nullable: true, minimum: 0, maximum: 200, description: 'all-in only: change/disable (0 or null) the take-profit threshold; applies to an open trade too' }
+                breakeven: { type: boolean, description: 'enable/disable the stop-to-breakeven floor; applies to an open trade too' }
       responses:
         '200': { description: Updated, content: { application/json: { schema: { $ref: '#/components/schemas/Bot' } } } }
         '400': { $ref: '#/components/responses/Invalid' }

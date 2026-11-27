@@ -31,6 +31,8 @@ export const P = {
     trailAtr: 3.0,
     /** Resting stop = max(hardStop, trailStop - 0.75 ATR), refreshed every scan. */
     restingTrailAtr: 0.75,
+    /** Optional per bot: once maxUnrealizedR reaches `atR`, floor both stops at net breakeven + `bufferAtr` ATR. */
+    breakeven: { atR: 0.5, bufferAtr: 0.15 },
     /** Safety valve: free the slot if the trade never reached +1R by this bar. */
     stagnationBars: 36,
     stagnationMinR: 1.0,

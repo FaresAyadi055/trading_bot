@@ -37,7 +37,7 @@ function takeProfitPct(v: unknown, issues: Issue[], path = 'takeProfitPct'): num
   return v
 }
 
-export interface CreateInput { name?: string; capital: number; active?: boolean; allIn?: boolean; takeProfitPct?: number }
+export interface CreateInput { name?: string; capital: number; active?: boolean; allIn?: boolean; takeProfitPct?: number; breakeven?: boolean }
 export function parseCreate(b: unknown): CreateInput {
   const issues: Issue[] = []
   if (!isObj(b)) return invalid([{ path: '', message: 'body must be a JSON object' }])
@@ -46,6 +46,7 @@ export function parseCreate(b: unknown): CreateInput {
   if (b.capital === undefined) issues.push({ path: 'capital', message: 'required' }); else out.capital = capital(b.capital, issues)
   if (b.active !== undefined) { if (typeof b.active !== 'boolean') issues.push({ path: 'active', message: 'must be a boolean' }); else out.active = b.active }
   if (b.allIn !== undefined) { if (typeof b.allIn !== 'boolean') issues.push({ path: 'allIn', message: 'must be a boolean' }); else out.allIn = b.allIn }
+  if (b.breakeven !== undefined) { if (typeof b.breakeven !== 'boolean') issues.push({ path: 'breakeven', message: 'must be a boolean' }); else out.breakeven = b.breakeven }
   if (b.takeProfitPct !== undefined) out.takeProfitPct = takeProfitPct(b.takeProfitPct, issues)
   if ((out.takeProfitPct ?? 0) > 0 && out.allIn !== true)
     issues.push({ path: 'takeProfitPct', message: 'requires allIn: true' })
@@ -53,7 +54,7 @@ export function parseCreate(b: unknown): CreateInput {
   return out as CreateInput
 }
 
-export interface UpdateInput { name?: string; capital?: number; when?: When; takeProfitPct?: number | null }
+export interface UpdateInput { name?: string; capital?: number; when?: When; takeProfitPct?: number | null; breakeven?: boolean }
 export function parseUpdate(b: unknown): UpdateInput {
   const issues: Issue[] = []
   if (!isObj(b)) return invalid([{ path: '', message: 'body must be a JSON object' }])
@@ -61,6 +62,7 @@ export function parseUpdate(b: unknown): UpdateInput {
   if (b.name !== undefined) out.name = name(b.name, issues)
   if (b.capital !== undefined) out.capital = capital(b.capital, issues)
   if (b.when !== undefined) out.when = when(b.when, issues)
+  if (b.breakeven !== undefined) { if (typeof b.breakeven !== 'boolean') issues.push({ path: 'breakeven', message: 'must be a boolean' }); else out.breakeven = b.breakeven }
   if (b.takeProfitPct !== undefined) {
     if (b.takeProfitPct === null) out.takeProfitPct = null
     else out.takeProfitPct = takeProfitPct(b.takeProfitPct, issues)

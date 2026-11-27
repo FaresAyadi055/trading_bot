@@ -107,6 +107,14 @@ flat, the entry capital while in a trade) plus the selected PnL. The bot exits a
 that net target (the threshold is grossed up for the exit fee and slippage). Set it to 0 to disable. The threshold is
 checked intrabar by the 15s price monitor and again on every closed bar; editing it also applies to an open trade.
 
+**Stop-to-breakeven** (optional, all bots): when enabled, once the trade has seen **+0.5R** of unrealized profit the
+bot floors both the close-based trail and the resting exchange stop at **net breakeven + 0.15 ATR** (net breakeven is
+the exit price that returns the entry cost basis after the exit fee and slippage). Until the trail climbs above that
+floor the exchange stop sits exactly at breakeven; after that the normal `trail − 0.75 ATR` rule takes over and the stop
+trails up. The dashboard exposes a checkbox next to the take-profit control; existing bots keep it disabled after the
+schema v8 migration, and editing it applies to an open trade too. Because the floor is persisted in the existing
+`stop`/`restingStop` fields, the live executor replaces the exchange stop automatically.
+
 ## Security
 - Plaintext API traffic from public addresses is refused (`FORCE_HTTPS`) and page requests redirect to HTTPS.
   Loopback and private LAN addresses (for example `http://raspberrypi.local:3000`) are exempt. Forwarded headers are
@@ -178,5 +186,5 @@ credentials are absent. `MODE=test` never reads `BINANCE_API_KEY` / `BINANCE_API
   position stays managed (the sell is retried automatically).
 
 ## Documentation
-`AGENT.md` architecture and remaining tasks · `schema.sql` locked DB schema (v7) · `openapi.yml` HTTP API ·
+`AGENT.md` architecture and remaining tasks · `schema.sql` locked DB schema (v8) · `openapi.yml` HTTP API ·
 `bot/BOT_SPEC.md` strategy and universe specification.

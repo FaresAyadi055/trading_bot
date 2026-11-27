@@ -5,7 +5,7 @@ import { newBotState, newDay } from './engine'
 import { barIndex } from './time'
 import type { BotState, Position } from './types'
 
-export const SCHEMA_VERSION = 7
+export const SCHEMA_VERSION = 8
 
 export function migrate(db: Database, from: number): void {
   if (from < 2) v1ToV2(db)
@@ -14,6 +14,7 @@ export function migrate(db: Database, from: number): void {
   if (from < 5) v4ToV5(db)
   if (from < 6) v5ToV6(db)
   if (from < 7) v6ToV7(db)
+  if (from < 8) v7ToV8(db)
   db.query("INSERT INTO meta(key,value) VALUES('schema_version',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value").run(String(SCHEMA_VERSION))
 }
 
@@ -123,4 +124,10 @@ function v5ToV6(db: Database) {
 function v6ToV7(db: Database) {
   const has = db.query("SELECT 1 FROM pragma_table_info('bots') WHERE name='tp_pct'").get()
   if (!has) db.exec('ALTER TABLE bots ADD COLUMN tp_pct REAL')
+}
+
+/** v8 (optional stop-to-breakeven): per-bot flag; existing bots keep the old trail-only behaviour. */
+function v7ToV8(db: Database) {
+  const has = db.query("SELECT 1 FROM pragma_table_info('bots') WHERE name='breakeven'").get()
+  if (!has) db.exec('ALTER TABLE bots ADD COLUMN breakeven INTEGER NOT NULL DEFAULT 0')
 }

@@ -126,6 +126,15 @@ export function takeProfitPrice(bot: BotRow, pos: Position): number | null {
   return target / (pos.qty * netFactor)
 }
 
+/**
+ * Exit price that returns exactly the position's cost basis: the entry fee is already inside `notional`,
+ * the exit fee and the expected slippage are deducted. Used by the optional stop-to-breakeven floor.
+ */
+export function breakevenPrice(pos: Position): number {
+  const net = (1 - pos.slip) * (1 - P.fee)
+  return net > 0 && pos.qty > 0 ? pos.notional / (pos.qty * net) : pos.entryFill
+}
+
 /** Book an opened position (shared by the simulated fill and the real exchange fill). */
 function openPosition(bot: BotRow, st: BotState, fx: Fx, o: StepOpts, t: number, pend: NonNullable<BotState['pending']>,
   p: { fill: number; notional: number; qty: number; fee: number; stop: number; hard: number; stopDist: number; high: number; close: number; slip: number; orderRef?: string }) {
@@ -204,9 +213,17 @@ function manage(bot: BotRow, st: BotState, fx: Fx, o: StepOpts, i: number, t: nu
   const rNow = (c - pos.entryFill) / (pos.entryFill - pos.initialStop)
   const rHigh = (pos.highestHigh - pos.entryFill) / (pos.entryFill - pos.initialStop)
   if (Number.isFinite(rHigh)) pos.maxUnrealizedR = Math.max(pos.maxUnrealizedR, rHigh)
+
+  // Optional stop-to-breakeven: after `atR` R of unrealized profit, neither stop may sit below net breakeven.
+  // Flooring the resting stop too is what makes it intrabar protection; once the trail climbs above
+  // breakeven + the ATR buffer, the normal `stop - 0.75 ATR` rule takes over and the stop trails up.
+  const beArmed = bot.breakeven && pos.maxUnrealizedR >= P.A.breakeven.atR
+  const be = beArmed ? breakevenPrice(pos) + P.A.breakeven.bufferAtr * atr : null
+
   const trail = pos.highestClose - P.A.trailAtr * atr
   if (Number.isFinite(trail)) pos.stop = Math.max(pos.stop, trail)
-  const resting = Math.max(pos.hardStop, pos.stop - P.A.restingTrailAtr * atr)
+  if (be != null) pos.stop = Math.max(pos.stop, be)
+  const resting = Math.max(pos.hardStop, pos.stop - P.A.restingTrailAtr * atr, be ?? -Infinity)
   if (Number.isFinite(resting) && resting > pos.restingStop) {
     pos.restingStop = resting
     pos.ratcheted = pos.restingStop > pos.hardStop

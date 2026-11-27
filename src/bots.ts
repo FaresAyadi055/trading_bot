@@ -38,6 +38,7 @@ const parseBot = (r: any): BotRow => ({
   assets: JSON.parse(r.assets),
   all_in: !!r.all_in,
   tp_pct: r.tp_pct == null || !(Number(r.tp_pct) > 0) ? null : Number(r.tp_pct),
+  breakeven: !!r.breakeven,
   pending_action: (r.pending_action ? JSON.parse(r.pending_action) : []).filter((a: PendingAction) => a.type !== ('edit_assets' as any)),
 })
 export const getBot = (id: string): BotRow | null => {
@@ -48,8 +49,8 @@ export const listBots = (): BotRow[] => db.query('SELECT * FROM bots ORDER BY cr
 
 export function saveBot(b: BotRow) {
   b.updated_at = Date.now()
-  db.query('UPDATE bots SET name=?, assets=?, initial_capital=?, cash=?, all_in=?, tp_pct=?, status=?, pending_action=?, updated_at=? WHERE id=?')
-    .run(b.name, JSON.stringify(b.assets), b.initial_capital, b.cash, b.all_in ? 1 : 0, b.tp_pct ?? null, b.status, b.pending_action.length ? JSON.stringify(b.pending_action) : null, b.updated_at, b.id)
+  db.query('UPDATE bots SET name=?, assets=?, initial_capital=?, cash=?, all_in=?, tp_pct=?, breakeven=?, status=?, pending_action=?, updated_at=? WHERE id=?')
+    .run(b.name, JSON.stringify(b.assets), b.initial_capital, b.cash, b.all_in ? 1 : 0, b.tp_pct ?? null, b.breakeven ? 1 : 0, b.status, b.pending_action.length ? JSON.stringify(b.pending_action) : null, b.updated_at, b.id)
 }
 export interface Loaded { st: BotState; last: number | null }
 export function loadState(botId: string): Loaded {
@@ -127,17 +128,18 @@ export function createBot(input: CreateInput, free?: number): BotRow {
     id: randomBytes(4).toString('hex'), name: input.name ?? '', assets, initial_capital: input.capital, cash: input.capital,
     all_in: input.allIn === true,
     tp_pct: input.allIn === true && input.takeProfitPct && input.takeProfitPct > 0 ? input.takeProfitPct : null,
+    breakeven: input.breakeven === true,
     status: input.active === false ? 'inactive' : 'active', pending_action: [], created_at: now, updated_at: now,
   }
   if (!bot.name) bot.name = `bot-${bot.id}`
   const live = lastClosedBar(now) // live from the next closed bar, no historical backfill
   tx(() => {
-    db.query('INSERT INTO bots(id,name,assets,initial_capital,cash,all_in,tp_pct,status,pending_action,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,NULL,?,?)')
-      .run(bot.id, bot.name, JSON.stringify(bot.assets), bot.initial_capital, bot.cash, bot.all_in ? 1 : 0, bot.tp_pct ?? null, bot.status, now, now)
+    db.query('INSERT INTO bots(id,name,assets,initial_capital,cash,all_in,tp_pct,breakeven,status,pending_action,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,NULL,?,?)')
+      .run(bot.id, bot.name, JSON.stringify(bot.assets), bot.initial_capital, bot.cash, bot.all_in ? 1 : 0, bot.tp_pct ?? null, bot.breakeven ? 1 : 0, bot.status, now, now)
     saveState(bot.id, newBotState(bot.cash, barIndex(live)), live)
     const fx = newFx()
     fx.events.push({ ts: now, kind: 'created', symbol: null, detail: `universe ${bot.assets.length} asset(s) capital ${bot.cash}` })
-    if (bot.status === 'active') fx.notes.push({ kind: 'lifecycle', text: M.msgLifecycle('🤖', 'BOT STARTED', bot, `Dynamic universe: ${bot.assets.length} asset(s)\nCapital ${M.fmt(bot.cash)} USDT · strategy Donchian (A)${bot.all_in ? '\nAll-in override: whole cash per entry (same ATR stop/trail as normal)' : ''}${bot.tp_pct ? `\nTake-profit: +${M.fmt(bot.tp_pct, 1)}% of entry capital` : ''}`) })
+    if (bot.status === 'active') fx.notes.push({ kind: 'lifecycle', text: M.msgLifecycle('🤖', 'BOT STARTED', bot, `Dynamic universe: ${bot.assets.length} asset(s)\nCapital ${M.fmt(bot.cash)} USDT · strategy Donchian (A)${bot.all_in ? '\nAll-in override: whole cash per entry (same ATR stop/trail as normal)' : ''}${bot.tp_pct ? `\nTake-profit: +${M.fmt(bot.tp_pct, 1)}% of entry capital` : ''}${bot.breakeven ? `\nStop-to-breakeven: on (+${M.fmt(P.A.breakeven.atR, 1)}R -> net breakeven + ${M.fmt(P.A.breakeven.bufferAtr, 2)} ATR)` : ''}`) })
     writeFx(bot.id, fx)
   })
   return bot
@@ -271,6 +273,7 @@ export function updateBot(id: string, u: UpdateInput, free?: number) {
         throw new HttpError(409, 'take-profit is only available for all-in bots')
       bot.tp_pct = u.takeProfitPct != null && u.takeProfitPct > 0 ? u.takeProfitPct : null
     }
+    if (u.breakeven !== undefined) bot.breakeven = u.breakeven
     const locked = lockedSymbol(loadState(id).st)
     if (u.capital != null) {
       if (locked) addPending(bot, { type: 'set_capital', capital: u.capital, requestedAt: Date.now() }) // never mid-trade
@@ -334,6 +337,7 @@ export function botView(b: BotRow) {
   return {
     id: b.id, name: b.name, mode: 'universe', assets: b.assets, status: b.status, allIn: b.all_in,
     takeProfitPct: b.tp_pct, takeProfitPrice: pos ? takeProfitPrice(b, pos) : null,
+    breakeven: b.breakeven, breakevenArmed: !!(b.breakeven && pos && pos.maxUnrealizedR >= P.A.breakeven.atR),
     initialCapital: b.initial_capital, cash: b.cash, equity, lastPrice: px, realizedPnl: realized.p, closedTrades: realized.n,
     position: pos ? { ...pos, strategyName: STRATEGY_NAME[pos.strategy] } : null,
     pendingOrder: st.pending ? { ...st.pending, strategyName: STRATEGY_NAME[st.pending.strategy] } : null,

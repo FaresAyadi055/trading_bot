@@ -11,6 +11,7 @@
 | resting stop ratchet | **`max(hardStop, trailStop − 0.75 ATR)`**, updated each scan | Locks in gains against flash crashes between closes |
 | trail | **same**, sweep 2.5-4.0 | Look for a plateau, not a peak |
 | trail exit | **same** | Keep |
+| stop-to-breakeven | **optional, off by default**: after `maxUnrealizedR ≥ 0.5R`, floor both stops at net breakeven + 0.15 ATR, then let the trail continue up | Protects a winner without waiting for the 4h close |
 | time stop | **`barsHeld ≥ 180`** (keep) | Safety valve only |
 | stagnation exit | **exit at bar 30-40 if max unrealized < +1R** | Frees capital under one-trade-at-a-time |
 | risk multiplier | **1.0 × regimeMult, regimeMult ∈ [0, 1]** | Regime may only scale risk down |

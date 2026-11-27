@@ -35,7 +35,7 @@ for (const s of SYMS) {
 const start = Math.max(...[...series.values()].map((S) => S.t[0]!)), end = Math.min(...[...series.values()].map((S) => S.t[S.t.length - 1]!))
 const times = [...new Set([...series.values()].flatMap((S) => S.t))].filter((t) => t >= start && t <= end).sort((a, b) => a - b)
 
-const bot: BotRow = { id: 'p', name: 'parity', assets: SYMS, initial_capital: 10_000, cash: 10_000, all_in: false, tp_pct: null, status: 'active', pending_action: [], created_at: 0, updated_at: 0 }
+const bot: BotRow = { id: 'p', name: 'parity', assets: SYMS, initial_capital: 10_000, cash: 10_000, all_in: false, tp_pct: null, breakeven: false, status: 'active', pending_action: [], created_at: 0, updated_at: 0 }
 const st = newBotState(10_000)
 const sells: any[] = [], buys: any[] = []
 for (const t of times) {

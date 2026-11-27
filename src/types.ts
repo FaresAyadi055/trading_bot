@@ -75,6 +75,8 @@ export interface BotRow {
   all_in: boolean
   /** All-in only: optional take-profit threshold as a percentage of the entry capital (e.g. 20 = +20%); null/0 = off. */
   tp_pct: number | null
+  /** Optional: once maxUnrealizedR reaches P.A.breakeven.atR, floor both stops at net breakeven + the ATR buffer. */
+  breakeven: boolean
   status: 'active' | 'inactive'
   pending_action: PendingAction[]
   created_at: number

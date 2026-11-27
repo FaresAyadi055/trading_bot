@@ -197,6 +197,54 @@ test('all-in take-profit: intrabar exit at the net target; ignored by normal bot
   expect(m.engine.takeProfitPrice(off.bot, off.st.position)).toBeNull()
 })
 
+test('optional stop-to-breakeven: +0.5R floors both stops at net breakeven, then trails up', () => {
+  const bar = (close: number, high: number, low: number, open = close) => ({
+    symbol: 'BTCUSDT', t: END, open, high, low, close, volume: 1, ema200: 90, atr14: 1,
+    donchian40: 95, donchianLow40: 80, volRatio: 2, persistenceEr: 0.8, relReturn: 0.1, atrPctPctl: 0.5,
+    volumeUsdMedian: 1e9, dataOk: true, signalA: false,
+  })
+  const make = (breakeven: boolean) => {
+    const bot: any = { id: 'be', name: 'be', assets: ['BTCUSDT'], initial_capital: 100, cash: 0, all_in: false, tp_pct: null, breakeven, status: 'active', pending_action: [] }
+    const st = m.engine.newBotState(0)
+    st.position = {
+      symbol: 'BTCUSDT', strategy: 'A', entryTs: END, entryFill: 100, qty: 1, notional: 100,
+      initialStop: 97, stop: 97, hardStop: 96.5, restingStop: 96.5, highestClose: 100, highestHigh: 100,
+      ratcheted: false, barsHeld: 1, riskUsdt: 3.5, maxUnrealizedR: 0, slip: 0.001,
+    }
+    return { bot, st }
+  }
+
+  const be = m.engine.breakevenPrice(make(true).st.position)
+  expect(be).toBeCloseTo(100.2002, 3) // 100 / (0.999 * 0.999)
+
+  // disabled: the old trail-only behaviour is untouched
+  const off = make(false)
+  m.engine.stepBot(off.bot, off.st, new Map([['BTCUSDT', bar(103, 104, 99)]]), END, m.types.newFx(), { now: Date.now(), fresh: true })
+  expect(off.st.position!.stop).toBeCloseTo(100, 6)
+  expect(off.st.position!.restingStop).toBeCloseTo(99.25, 6)
+
+  // enabled: +1.33R arms the floor; both stops sit at net breakeven + 0.15 ATR
+  const on = make(true)
+  m.engine.stepBot(on.bot, on.st, new Map([['BTCUSDT', bar(103, 104, 99)]]), END, m.types.newFx(), { now: Date.now(), fresh: true })
+  expect(on.st.position!.maxUnrealizedR).toBeCloseTo(4 / 3, 6)
+  expect(on.st.position!.stop).toBeCloseTo(be + 0.15, 6)
+  expect(on.st.position!.restingStop).toBeCloseTo(be + 0.15, 6)
+
+  // the trail climbs above breakeven; the resting stop follows 0.75 ATR below it
+  m.engine.stepBot(on.bot, on.st, new Map([['BTCUSDT', bar(108, 110, 105)]]), END + BAR, m.types.newFx(), { now: Date.now(), fresh: true })
+  expect(on.st.position!.stop).toBeCloseTo(105, 6)
+  expect(on.st.position!.restingStop).toBeCloseTo(104.25, 6)
+
+  // a pullback to the resting stop exits there (not at the old hard stop)
+  const fx = m.types.newFx()
+  m.engine.stepBot(on.bot, on.st, new Map([['BTCUSDT', bar(104.5, 105, 104, 104.5)]]), END + 2 * BAR, fx, { now: Date.now(), fresh: true })
+  expect(on.st.position).toBeNull()
+  const sell = fx.tx.find((t: any) => t.action === 'SELL')!
+  expect(sell.exit_reason).toBe('STOP')
+  expect(sell.price).toBeCloseTo(104.25 * (1 - 0.001 * 5), 6)
+  expect(sell.pnl).toBeGreaterThan(0)
+})
+
 test('symbols: unknown pairs are rejected, valid ones accepted', async () => {
   for (const b of m.bots.listBots()) m.bots.deleteBot(b.id, 'now') // other test files may share the process
   const calls: string[][] = []
