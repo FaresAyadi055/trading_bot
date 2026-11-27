@@ -64,6 +64,10 @@ export const config = {
   executionBase: mode === 'test' ? 'paper' : binanceBase,
   /** Public market data (candles, symbol list, paper prices). Always mainnet. */
   dataBase: strip(process.env.BINANCE_DATA_URL ?? 'https://api.binance.com'),
+  /** Binance product metadata used for the monitoring/seed tags (not exposed by exchangeInfo). Empty disables it. */
+  universeTagsUrl: process.env.UNIVERSE_TAGS_URL !== undefined
+    ? process.env.UNIVERSE_TAGS_URL.trim()
+    : 'https://www.binance.com/bapi/asset/v2/public/asset-service/product/get-products',
   /** Fake USDT credited to the paper account when it is first created. */
   paperStartUsdt: Math.max(0, num(process.env.PAPER_START_USDT, 10_000)),
   /** Delay after a 4h boundary before fetching, so Binance has closed the candle. */

@@ -121,11 +121,21 @@ async function sellOut(botId: string, now: number) {
   const { st } = loadState(botId)
   const pos = st.position!
   const reason = st.exitNow?.reason ?? 'TRAIL'
-  try { if (await releaseStop(botId, st, now)) return } // the resting stop filled first
+  let released = false
+  try { if (await releaseStop(botId, st, now)) return; released = true } // the resting stop filled first
   catch (e) { return failure(botId, 'SELL', pos.symbol, e, now, 60_000) }
   let fill: Fill
   try { fill = await getExchange().sell(pos.symbol, pos.qty, { clientId: `tb${botId}x${now.toString(36)}` }) }
-  catch (e) { return failure(botId, 'SELL', pos.symbol, e, now, /reconcile manually/i.test(errText(e)) ? 10 * 60_000 : 60_000) }
+  catch (e) {
+    failure(botId, 'SELL', pos.symbol, e, now, /reconcile manually/i.test(errText(e)) ? 10 * 60_000 : 60_000)
+    // The stop was cancelled so the market sell could use the coins. If the sell failed, put protection
+    // back immediately instead of leaving the position naked until the next monitor tick.
+    if (released) {
+      const { st: cur } = loadState(botId)
+      if (cur.position) await ensureStop(botId, cur, now).catch((err) => failure(botId, 'STOP', pos.symbol, err, now))
+    }
+    return
+  }
   // state may have moved while we awaited: re-read before booking
   const bot = getBot(botId)
   if (!bot) { console.error(`[live] bot ${botId} vanished while selling ${pos.symbol}; ${fill.qty} sold for ${fill.usdt} USDT is now unallocated`); return }

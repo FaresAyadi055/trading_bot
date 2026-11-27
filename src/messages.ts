@@ -38,7 +38,7 @@ export const msgOrderFailed = (b: Pick<BotRow, 'id' | 'name'>, side: 'BUY' | 'SE
 
 const REASON_TEXT: Record<string, string> = {
   score_below_min: 'score below regime minimum', strategy_degraded: 'strategy degraded',
-  cost_gate: 'cost gate', edge_gate: 'edge gate', slot_taken: 'slot taken by a better candidate',
+  cost_gate: 'cost gate', slot_taken: 'slot taken by a better candidate',
   min_notional: 'below minimum notional', drawdown_pause: 'drawdown pause', cooldown: 'cooldown', rolling_loss_cap: 'rolling loss cap',
   entry_expired: 'entry not executed in time', capital_guard: 'capital guard (not enough unallocated USDT in the account)', exec_failed: 'order execution failed',
 }

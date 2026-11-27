@@ -150,7 +150,13 @@ test('live failure: rejected BUY / SELL queue a Telegram alert with the Binance 
   expect(sellNote.text).toContain('BTCUSDT')
   expect(sellNote.text).toContain('market closed (code -1013)')
   expect(sellNote.text).toContain('retried automatically')
-  expect(m.bots.loadState(sellBot.id).st.position).not.toBeNull()                // the position is kept until the retry succeeds
+  const still = m.bots.loadState(sellBot.id).st.position
+  expect(still).not.toBeNull()                                                  // the position is kept until the retry succeeds
+  // The market sell needed the coins, so its stop was cancelled first. After the failure protection must
+  // be re-placed immediately rather than leaving the position naked until the next monitor tick.
+  expect(still!.stopOrderId).toBeTruthy()
+  expect(ex.stops.get(still!.stopOrderId!)?.status).toBe('NEW')
+  expect((ex.free.BTC ?? 0) + (ex.locked.BTC ?? 0)).toBeCloseTo(still!.qty, 10)
 })
 
 test('stop monitor: resting hard stop fills on the exchange and books real P/L; other bots untouched', async () => {

@@ -17,6 +17,7 @@ const MIN_GAP_MS = 40
 
 let base = 'https://api.binance.com'
 let delay = 5000
+let tagsUrl = ''
 let symbols: { symbol: string; since: number | null }[] = []
 let timer: ReturnType<typeof setTimeout> | null = null
 let running = false
@@ -75,6 +76,30 @@ async function exchangeInfo(): Promise<any[]> {
   const list = (j.symbols ?? []) as any[]
   exchangeInfoCache = { at: Date.now(), list }
   return list
+}
+
+/**
+ * Monitoring / seed tags from Binance's public product metadata. exchangeInfo does not expose them, so
+ * this is a best-effort extra request; a failure simply means the tag layer is skipped for this scan.
+ */
+let tagCache: { at: number; tags: Map<string, string[]> } | null = null
+async function symbolTags(): Promise<Map<string, string[]>> {
+  if (!tagsUrl) return new Map()
+  if (tagCache && Date.now() - tagCache.at < 6 * 3600_000) return tagCache.tags
+  try {
+    // Plain fetch, not getJson: this host is not the market-data API, so its rate-limit headers must not
+    // pause the candle worker's shared backoff.
+    const res = await fetch(tagsUrl, { signal: AbortSignal.timeout(15_000), headers: { accept: 'application/json' } })
+    if (!res.ok) throw new Error(`HTTP ${res.status}`)
+    const j: any = await res.json()
+    const tags = new Map<string, string[]>()
+    for (const p of j?.data ?? []) if (p?.s && Array.isArray(p.tags)) tags.set(p.s, p.tags)
+    tagCache = { at: Date.now(), tags }
+    return tags
+  } catch (e) {
+    console.warn('[universe] tag metadata unavailable, monitoring/seed filter skipped:', String(e))
+    return new Map()
+  }
 }
 
 async function ticker24h(): Promise<Map<string, { quoteVolume: number }>> {
@@ -139,7 +164,8 @@ async function scanUniverse(req: UniverseReq) {
   const started = Date.now()
   try {
     const info = await exchangeInfo()
-    const eligible = info.filter((s) => eligibleSymbol(s))
+    const tags = await symbolTags()
+    const eligible = info.filter((s) => eligibleSymbol({ ...s, tags: tags.get(s.symbol) }))
     const ticker = await ticker24h()
     const pre = eligible
       .filter((s) => (ticker.get(s.symbol)?.quoteVolume ?? 0) >= P.universe.volume24hMinUsd)
@@ -177,7 +203,7 @@ async function scanUniverse(req: UniverseReq) {
 self.onmessage = (e) => {
   const m = e.data
   if (m.type === 'config') {
-    base = m.base; delay = m.delay
+    base = m.base; delay = m.delay; tagsUrl = m.tagsUrl ?? ''
     const had = new Set(symbols.map((s) => s.symbol))
     const changed = m.symbols.some((s: any) => !had.has(s.symbol))
     symbols = m.symbols

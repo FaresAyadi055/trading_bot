@@ -22,7 +22,7 @@ export interface Fill {
 export interface TradeOpts {
   /** Unique id so a retried order cannot be executed twice. */
   clientId?: string
-  /** Reference price: a BUY whose effective price is more than maxSlipPct above it is refused. */
+  /** Reference price: a live BUY is capped at `refPrice * (1 + maxSlipPct/100)` (limit IOC); paper refuses fills above it. */
   refPrice?: number
   maxSlipPct?: number
 }
@@ -134,6 +134,8 @@ export class SpotExchange implements Exchange {
   readonly name: string
   private c: Client
   private filters = new Map<string, Filters>()
+  /** BNB/USDT price used to value a commission paid in BNB (cached briefly). */
+  private bnbPx: { at: number; px: number } | null = null
 
   constructor(private base = config.binanceBase, key = config.apiKey, secret = config.apiSecret) {
     this.name = 'binance-spot'
@@ -184,27 +186,76 @@ export class SpotExchange implements Exchange {
     }
   }
 
-  private parse(r: any): Fill {
-    const executed = Number(r.executedQty), quote = Number(r.cummulativeQuoteQty)
-    let baseFee = 0, usdtFee = 0
-    for (const f of r.fills ?? []) { if (f.commissionAsset === (r.symbol ?? '').replace(/USDT$/, '')) baseFee += Number(f.commission); else if (f.commissionAsset === 'USDT') usdtFee += Number(f.commission) }
-    if (!(executed > 0)) throw new ExchangeError(`order ${r.orderId} not filled (status ${r.status})`)
-    const qty = executed - baseFee
-    const usdt = quote - usdtFee
-    return { orderRef: String(r.orderId), qty, usdt, feeUsdt: baseFee * (quote / executed) + usdtFee, price: usdt / qty }
+  /** BNB/USDT price for valuing a BNB commission. Best effort: 0 means the fee cannot be valued. */
+  private async bnbPrice(): Promise<number> {
+    if (this.bnbPx && Date.now() - this.bnbPx.at < 60_000) return this.bnbPx.px
+    try {
+      const px = (await publicPrices(this.base, ['BNBUSDT']))['BNBUSDT']
+      if (px > 0) { this.bnbPx = { at: Date.now(), px }; return px }
+    } catch (e) { console.error('[exchange] BNB fee price unavailable:', String(e)) }
+    return 0
   }
 
+  /**
+   * Book an order response. Commissions can be paid in the base asset, in USDT, or in BNB. The returned
+   * `usdt` is the USDT-equivalent charged to / credited from the bot's cash claim, so a BNB fee is
+   * attributed to the trade (the bot's cash claim stays below the account's free USDT, never above it).
+   */
+  private async parse(r: any, side: 'BUY' | 'SELL'): Promise<Fill> {
+    const executed = Number(r.executedQty), quote = Number(r.cummulativeQuoteQty)
+    const base = baseAsset(String(r.symbol ?? ''))
+    let baseFee = 0, quoteFee = 0, bnbFee = 0
+    for (const f of r.fills ?? []) {
+      const commission = Number(f.commission) || 0
+      if (f.commissionAsset === base) baseFee += commission
+      else if (f.commissionAsset === 'USDT') quoteFee += commission
+      else if (f.commissionAsset === 'BNB') bnbFee += commission
+    }
+    if (!(executed > 0)) throw new ExchangeError(`order ${r.orderId} not filled (status ${r.status})`)
+    const bnbUsdt = bnbFee > 0 ? bnbFee * (await this.bnbPrice()) : 0
+    const qty = executed - baseFee
+    // A BNB (or unexpected USDT) commission on a BUY is an extra cost; on a SELL it reduces the proceeds.
+    const usdt = side === 'BUY' ? quote + quoteFee + bnbUsdt : quote - quoteFee - bnbUsdt
+    return { orderRef: String(r.orderId), qty, usdt, feeUsdt: baseFee * (quote / executed) + quoteFee + bnbUsdt, price: usdt / qty }
+  }
+
+  /** Floor a bought quantity to the exchange lot step so the exit (and the resting stop) can sell it all. */
+  private lotFloor(f: Fill, step: number, minQty: number): Fill {
+    const s = step > 0 && Number.isFinite(step) ? step : 1e-8
+    const q = Math.floor(f.qty / s + 1e-9) * s
+    return q > 0 && q >= minQty && q < f.qty ? { ...f, qty: q, price: f.usdt / q } : f
+  }
+
+  /**
+   * A live BUY with a reference price is sent as a LIMIT IOC capped at `refPrice * (1 + maxSlipPct/100)`,
+   * so an adverse fill above the guard can never happen. Without the guard it stays a MARKET order.
+   */
   async buy(symbol: string, usdt: number, o?: TradeOpts): Promise<Fill> {
-    const r = await this.order(symbol, 'BUY', { type: 'MARKET', quoteOrderQty: floorStr(usdt, 8) }, o)
-    return this.parse(r) // a market order cannot be pre-quoted, so the price guard runs on the actual fill
+    const { step: rawStep, minQty, tick, minNotional } = await this.info(symbol)
+    const step = rawStep > 0 && Number.isFinite(rawStep) ? rawStep : 1e-8
+    const dec = Math.max(0, Math.round(-Math.log10(step)))
+    let r: any
+    if (o?.refPrice && o.maxSlipPct) {
+      const cap = o.refPrice * (1 + o.maxSlipPct / 100)
+      const limit = tickStr(cap, tick) // floors to the tick, never above the cap
+      const price = Number(limit.s)
+      const q = Math.floor(usdt / price / step + 1e-9) * step
+      if (!(price > 0) || !(q > 0) || q < minQty) throw new ExchangeError(`buy ${symbol}: ${usdt} USDT is below the minimum lot at ${limit.s}`)
+      if (minNotional > 0 && q * price < minNotional) throw new ExchangeError(`buy ${symbol}: notional ${(q * price).toFixed(2)} USDT is below the ${minNotional} USDT minimum`)
+      r = await this.order(symbol, 'BUY', { type: 'LIMIT', timeInForce: 'IOC', quantity: floorStr(q, dec), price: limit.s }, o)
+    } else {
+      r = await this.order(symbol, 'BUY', { type: 'MARKET', quoteOrderQty: floorStr(usdt, 8) }, o)
+    }
+    return this.lotFloor(await this.parse(r, 'BUY'), step, minQty)
   }
 
   async sell(symbol: string, qty: number, o?: TradeOpts): Promise<Fill> {
-    const { step, minQty } = await this.info(symbol)
+    const { step: rawStep, minQty } = await this.info(symbol)
+    const step = rawStep > 0 && Number.isFinite(rawStep) ? rawStep : 1e-8
     const dec = Math.max(0, Math.round(-Math.log10(step)))
     const q = Math.floor(qty / step + 1e-9) * step
     if (q < minQty || !(q > 0)) throw new ExchangeError(`quantity ${qty} is below the minimum lot ${minQty} for ${symbol}`)
-    return this.parse(await this.order(symbol, 'SELL', { type: 'MARKET', quantity: floorStr(q, dec) }, o))
+    return this.parse(await this.order(symbol, 'SELL', { type: 'MARKET', quantity: floorStr(q, dec) }, o), 'SELL')
   }
 
   /**
@@ -254,7 +305,8 @@ export class SpotExchange implements Exchange {
     const status = String(r.status ?? 'UNKNOWN')
     if (status === 'FILLED') {
       const fills = await this.fillsForOrder(symbol, orderRef)
-      try { return { status, fill: this.parse({ ...r, symbol, fills }) } } catch { return { status, fill: null } }
+      const side = String(r.side ?? 'SELL').toUpperCase() === 'BUY' ? 'BUY' : 'SELL'
+      try { return { status, fill: await this.parse({ ...r, symbol, fills }, side) } } catch { return { status, fill: null } }
     }
     return { status, fill: null }
   }

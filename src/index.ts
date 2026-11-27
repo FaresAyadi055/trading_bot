@@ -19,9 +19,9 @@ import { skipStaleBars } from './runner'
 import { HttpError, parseCreate, parseUniverseConfig, parseUpdate, parseWhen } from './validate'
 import {
   deselectSymbol, getUniverseMax, markUniverseBar, saveUniverse,
-  setUniverseMax, universeStatus, universeUpdatedBar,
+  setUniverseMax, universeRows, universeStatus, universeUpdatedBar,
 } from './universe_store'
-import type { UniverseRow } from './universe'
+import { universeLooksBroken, type UniverseRow } from './universe'
 
 const app = new Hono<AppEnv>()
 
@@ -35,7 +35,7 @@ function workerSymbols() {
   }))
 }
 function syncWorker(force = false) {
-  globalThis.__tbWorker?.postMessage({ type: 'config', base: config.dataBase, delay: config.fetchDelayMs, symbols: workerSymbols(), force })
+  globalThis.__tbWorker?.postMessage({ type: 'config', base: config.dataBase, delay: config.fetchDelayMs, tagsUrl: config.universeTagsUrl, symbols: workerSymbols(), force })
 }
 
 let universeReqId = 0
@@ -76,10 +76,28 @@ function startWorker() {
     } else if (m.type === 'universeProgress') {
       setMeta('universe_progress', `${m.done}/${m.total}`)
     } else if (m.type === 'universeResult') {
-      universeRequestedAt = 0
       const rows = m.rows as UniverseRow[]
+      const selected = m.selected as string[]
       const counts = m.counts as { total?: number; eligible?: number; volumeOk?: number } | undefined
-      saveUniverse(rows, m.selected as string[])
+      const prev = universeRows(true).length
+      if (universeLooksBroken(prev, selected.length)) {
+        // Never replace a healthy universe with an empty/collapsed scan: a partial kline or API failure
+        // looks exactly like a legitimate small market, and wiping it would also drop the bots' candles.
+        const why = selected.length === 0
+          ? `scan returned no selected assets (${rows.length} candidates evaluated)`
+          : `scan collapsed from ${prev} to ${selected.length} selected assets`
+        setMeta('universe_progress', 'error')
+        setMeta('universe_error', `${new Date().toISOString()} ${why}; previous universe kept`)
+        // Back off like an ordinary scan request: otherwise the stale `universe_updated_bar` keeps this
+        // "due" and every worker cycle would immediately retry the failing scan.
+        universeRequestedAt = Date.now()
+        console.error('[universe]', why)
+        notifyApiFailure('universe', M.msgApiFailed('Universe scan', `${why}; previous universe kept`))
+        void flushNotifications()
+        return
+      }
+      saveUniverse(rows, selected)
+      universeRequestedAt = 0
       if (counts) {
         setMeta('universe_total_symbols', String(counts.total ?? 0))
         setMeta('universe_eligible_symbols', String(counts.eligible ?? 0))
@@ -89,9 +107,9 @@ function startWorker() {
       db.query('DELETE FROM meta WHERE key=?').run('universe_error')
       syncUniverseToBots()
       syncWorker(true)
-      console.log(`[universe] ${m.selected.length}/${getUniverseMax()} selected from ${rows.length} candidates in ${Math.round((m.at - m.startedAt) / 1000)}s`)
+      console.log(`[universe] ${selected.length}/${getUniverseMax()} selected from ${rows.length} candidates in ${Math.round((m.at - m.startedAt) / 1000)}s`)
     } else if (m.type === 'universeError') {
-      universeRequestedAt = 0
+      universeRequestedAt = Date.now()
       setMeta('universe_progress', 'error')
       setMeta('universe_error', `${new Date().toISOString()} ${m.message}`)
       console.error('[universe]', m.message)

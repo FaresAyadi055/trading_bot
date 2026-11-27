@@ -5,6 +5,7 @@ import { newDay, stepBot } from './engine'
 import { rt } from './runtime'
 import { applyPending, gcMarketData, getBot, listBots, loadState, neededSymbols, saveBot, saveState, trackSet, writeFx } from './bots'
 import { buildDailySummary } from './summary'
+import { P } from './params'
 import { newFx, type Candle } from './types'
 
 export function upsertCandles(symbol: string, cs: Candle[]) {
@@ -119,12 +120,12 @@ export function killCheck(botId: string) {
   const bot = getBot(botId)
   if (!bot || bot.status !== 'active') return
   const { st } = loadState(botId)
-  if (st.position || st.pending || bot.cash >= 10) return // P.minNotional
+  if (st.position || st.pending || bot.cash >= P.minNotional) return
   tx(() => {
     db.query("UPDATE bots SET status='inactive', pending_action=NULL, updated_at=? WHERE id=?").run(Date.now(), bot.id)
     const fx = newFx()
-    fx.events.push({ ts: Date.now(), kind: 'auto_stopped', symbol: null, detail: `capital ${bot.cash.toFixed(2)} USDT < 10 USDT minimum -> deactivated` })
-    fx.notes.push({ kind: 'lifecycle', text: `🛑 BOT AUTO-STOPPED | bot ${bot.id} (${bot.name})\nCash ${bot.cash.toFixed(2)} USDT is below the 10 USDT minimum order size.` })
+    fx.events.push({ ts: Date.now(), kind: 'auto_stopped', symbol: null, detail: `capital ${bot.cash.toFixed(2)} USDT < ${P.minNotional} USDT minimum -> deactivated` })
+    fx.notes.push({ kind: 'lifecycle', text: `🛑 BOT AUTO-STOPPED | bot ${bot.id} (${bot.name})\nCash ${bot.cash.toFixed(2)} USDT is below the ${P.minNotional} USDT minimum order size.` })
     writeFx(bot.id, fx)
   })
   console.log(`[runner] bot ${bot.id} auto-stopped: capital ${bot.cash.toFixed(2)} below minimum`)

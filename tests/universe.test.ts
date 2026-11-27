@@ -1,5 +1,5 @@
 import { test, expect } from 'bun:test'
-import { eligibleSymbol, historyCheck, selectUniverse, type UniverseCandidate } from '../src/universe'
+import { eligibleSymbol, historyCheck, selectUniverse, universeLooksBroken, type UniverseCandidate } from '../src/universe'
 import { BAR_MS } from '../src/time'
 import type { Candle } from '../src/types'
 
@@ -66,4 +66,33 @@ test('selection: history failures drop out, survivors rank by 24h volume, cap ap
   expect(by.get('AAAUSDT')!.reason).toContain('rank')
   expect(by.get('CCCUSDT')!.reason).toBe('history')
   expect(by.get('CCCUSDT')!.rank).toBeNull()
+})
+
+test('eligibility: real assets ending in UP / RUP / SETUP are not mistaken for leveraged tokens', () => {
+  const row = (symbol: string) => ({ symbol, status: 'TRADING', quoteAsset: 'USDT', isSpotTradingAllowed: true })
+  // These were wrongly excluded by the old `(UP|DOWN|BULL|BEAR|3L|3S|5L|5S)$` suffix rule.
+  for (const s of ['JUPUSDT', 'SYRUPUSDT', 'SETUPUSDT']) expect(eligibleSymbol(row(s))).toBe(true)
+  // The explicit list and the distinctive 3x/5x suffixes still catch the real products.
+  for (const s of ['BTCUPUSDT', 'ETHDOWNUSDT', 'XRPBULLUSDT', 'BNB3LUSDT', 'BTC5SUSDT']) {
+    expect(eligibleSymbol(row(s))).toBe(false)
+  }
+})
+
+test('eligibility: monitoring and seed tags are excluded when the metadata is available', () => {
+  const row = (tags?: string[]) => ({ symbol: 'BTCUSDT', status: 'TRADING', quoteAsset: 'USDT', isSpotTradingAllowed: true, tags })
+  expect(eligibleSymbol(row(undefined))).toBe(true)
+  expect(eligibleSymbol(row([]))).toBe(true)
+  expect(eligibleSymbol(row(['spot']))).toBe(true)
+  expect(eligibleSymbol(row(['Monitoring']))).toBe(false)
+  expect(eligibleSymbol(row(['Seed']))).toBe(false)
+  expect(eligibleSymbol(row(['seed']))).toBe(false)
+})
+
+test('scan sanity: an empty or collapsed universe is rejected, a healthy one is kept', () => {
+  expect(universeLooksBroken(0, 0)).toBe(true)
+  expect(universeLooksBroken(20, 0)).toBe(true)
+  expect(universeLooksBroken(20, 9)).toBe(true) // lost more than half of a healthy selection
+  expect(universeLooksBroken(20, 10)).toBe(false)
+  expect(universeLooksBroken(20, 15)).toBe(false)
+  expect(universeLooksBroken(3, 1)).toBe(false) // too small to judge: allow a legitimate shrink
 })

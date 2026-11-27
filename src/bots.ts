@@ -196,7 +196,10 @@ function applyOne(bot: BotRow, a: PendingAction, now: number) {
       const { st, last } = loadState(bot.id)
       const before = bot.cash
       bot.cash += delta; bot.initial_capital = a.capital
-      st.peak = st.peak * (bot.cash / before) // keep the drawdown ratio unchanged by a capital move
+      // Keep the drawdown ratio unchanged by a capital move. With no prior cash (or a corrupt peak) the
+      // ratio is undefined, so reset the peak to the new cash instead of persisting NaN/Infinity.
+      st.peak = before > 0 && Number.isFinite(st.peak) && st.peak > 0 ? st.peak * (bot.cash / before) : bot.cash
+      if (!Number.isFinite(st.peak) || st.peak <= 0) st.peak = Math.max(0, bot.cash)
       saveState(bot.id, st, last)
       fx.tx.push({ ts: now, bar_time: null, symbol: null, action: 'CAPITAL', strategy: null, price: null, qty: null, notional: delta, fee: null, pnl: null, pnl_pct: null, r_multiple: null, exit_reason: null, cash_after: bot.cash })
       break

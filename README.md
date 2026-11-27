@@ -52,9 +52,11 @@ bun run smoke               # end-to-end: app + worker against a mock Binance an
   was down or offline, `skipStaleBars` drops them: those bars are **skipped, never replayed**, and time-based state
   (bars held, cooldown) still advances. Telegram messages are sent only when a real Binance request fails (candles,
   universe scan, balances, prices) or an order is rejected — never for connectivity or heartbeats.
-- **Safe order handling.** Buys are never retried (a missed trade is cheap, a double buy is not); a buy whose fill is
-  more than `MAX_ENTRY_SLIPPAGE_PCT` above the reference price is refused. Sells are retried with back-off until they
-  go through, and every order carries a client order id so an ambiguous failure is resolved before retrying.
+- **Safe order handling.** Buys are never retried (a missed trade is cheap, a double buy is not); a live buy is
+  sent as a limit-IOC order capped at `MAX_ENTRY_SLIPPAGE_PCT` above the reference price, so an adverse fill above the
+  guard cannot happen. Sells are retried with back-off until they go through; if a sell fails after its resting stop
+  was cancelled, protection is re-placed immediately. Every order carries a client order id so an ambiguous failure is
+  resolved before retrying.
 
 ## Strategy and dynamic universe
 - **One strategy: Donchian-40 / EMA200, 4h long-only.** Entry on a 40-bar breakout above the prior 40 highs, close
@@ -63,8 +65,9 @@ bun run smoke               # end-to-end: app + worker against a mock Binance an
   never reached +1R, time stop at 180 bars. Every entry commits the bot's whole cash allocation (the allocation is the
   risk budget); the worst-case stop distance (hard stop + 5× stop slippage) defines the loss the position can take.
 - **No manual asset selection.** A dynamic universe filter (`src/universe.ts`) is rebuilt every 24h (6 closed 4h
-  bars) using three layers: (1) eligibility from `exchangeInfo` (TRADING, USDT quote, spot, no stable/leveraged/wrapped
-  assets), (2) 24h quote volume ≥ $10M, (3) at least 450 contiguous 4h bars. Survivors are ranked by 24h volume and
+  bars) using three layers: (1) eligibility from `exchangeInfo` plus Binance's public product metadata (TRADING, USDT
+  quote, spot, no monitoring/seed-tagged, stable, leveraged or wrapped assets), (2) 24h quote volume ≥ $10M, (3) at
+  least 450 contiguous 4h bars. Survivors are ranked by 24h volume and
   capped at the configured maximum. The maximum number of assets is stored in the database and editable from the
   API/dashboard.
 - **Bot instances** follow the global universe. They have their own USDT portfolio (a slice of the account, see the
@@ -153,6 +156,7 @@ migration, and editing it applies to an open trade too. Because the floor is per
 | `TEST_DB_RESET` | 0 | `1` = re-copy the live database and reset the paper account on boot (test mode) |
 | `BINANCE_BASE_URL` | `https://api.binance.com` | execution + account endpoint (live mode only) |
 | `BINANCE_DATA_URL` | `https://api.binance.com` | public candles / universe / paper prices (mainnet in both modes) |
+| `UNIVERSE_TAGS_URL` | Binance product metadata | monitoring/seed tags for the universe filter; empty disables the tag layer |
 | `FETCH_DELAY_MS` | 5000 | wait after each 4h boundary before fetching |
 | `STOP_POLL_SECONDS` | 15 | resting-stop reconciliation + backstop period (min 5) |
 | `MAX_ENTRY_SLIPPAGE_PCT` | 1 | refuse a buy priced more than this above the reference |

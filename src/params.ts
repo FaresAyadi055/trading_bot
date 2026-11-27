@@ -69,8 +69,6 @@ export const P = {
 
   /** Cost gate: round-trip cost (fees + 5x stop slippage) must be ≤ this fraction of the worst-case stop distance (R). */
   maxCostInR: 0.15,
-  /** Edge gate: 1R target divided by the round-trip cost must be at least this multiple. */
-  minTargetCostMultiple: 4.0,
 
   // ---- dynamic universe filter (refreshed every 6 closed 4h bars = 24h) ----
   // Deliberately limited to three layers: eligibility, 24h volume, and history.
@@ -82,6 +80,8 @@ export const P = {
     /** Layer 3: minimum contiguous 4h bars (matches the EMA warmup plus a buffer). */
     historyBars: 450,
     refreshBars: 6,
+    /** Reject a scan that keeps less than this fraction of a previously healthy selection (data failure). */
+    minRetainFraction: 0.5,
   },
 }
 

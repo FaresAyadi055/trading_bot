@@ -38,7 +38,7 @@ export function effectiveMinScore(state: number, universeSize: number): number {
 }
 
 export type BlockReason =
-  | 'score_below_min' | 'strategy_degraded' | 'cost_gate' | 'edge_gate'
+  | 'score_below_min' | 'strategy_degraded' | 'cost_gate'
   | 'slot_taken' | 'min_notional' | 'drawdown_pause' | 'cooldown' | 'rolling_loss_cap'
   | 'entry_expired' | 'capital_guard' | 'exec_failed'
 export interface Blocked { symbol: string; strategy: Strat; reason: BlockReason; detail: string }
@@ -96,10 +96,8 @@ export function evaluateSymbol(row: Row, rsPct: number, minScore: number, degrad
     blocked.push({ symbol: row.symbol, strategy: 'A', reason: 'cost_gate', detail: `cost ${costInR.toFixed(4)}R > ${P.maxCostInR}R` })
     return { pick: null, blocked }
   }
-  if (!(targetCostMultiple >= P.minTargetCostMultiple)) {
-    blocked.push({ symbol: row.symbol, strategy: 'A', reason: 'edge_gate', detail: `target/cost ${f2(targetCostMultiple)} < ${P.minTargetCostMultiple}` })
-    return { pick: null, blocked }
-  }
+  // `targetCostMultiple` (1R / round-trip cost) is derived from `costInR`; the cost gate above is the
+  // single source of truth. A separate edge gate used to duplicate it with a weaker threshold.
   return { pick: { symbol: row.symbol, strategy: 'A', score, stopAtr, costInR, targetCostMultiple, atr: row.atr14, volumeUsdMedian: Number.isFinite(row.volumeUsdMedian) ? row.volumeUsdMedian : 0, slip }, blocked }
 }
 
