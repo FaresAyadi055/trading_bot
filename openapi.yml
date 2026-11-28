@@ -135,9 +135,10 @@ components:
         symbol: { type: string }
         rank: { type: integer, nullable: true, description: rank among history-ok candidates by 24h quote volume }
         selected: { type: boolean }
-        reason: { type: string, description: 'rejection reason: history | rank outside the cap (empty when selected)' }
+        reason: { type: string, description: 'rejection reason: history | volume | median | rank outside the cap (empty when selected)' }
         updatedAt: { type: integer }
-        quoteVolume24h: { type: number, description: 24h quote volume (USDT) from ticker/24hr }
+        quoteVolume24h: { type: number, description: 24h quote volume (USDT) over the 24 closed 1h bars ending at the scan }
+        medianDailyUsd: { type: number, description: median daily dollar volume over the last 30 complete days (6 closed 4h bars each) }
         bars: { type: integer }
         contiguous: { type: boolean }
         historyOk: { type: boolean }
@@ -207,7 +208,7 @@ paths:
   /api/universe:
     get:
       summary: Dynamic universe (selected assets, candidates, max size, last refresh)
-      description: The implemented filter is three layers — eligibility (including Binance monitoring/seed tags), 24h quote volume >= $10M, and >=450 contiguous 4h bars — then rank by 24h volume and cap at `maxAssets`. An empty or collapsed scan is rejected and the previous universe is kept.
+      description: The implemented filter is three layers — eligibility (Binance `Monitoring` and `bStocks` tags rejected, `Seed` allowed), liquidity (24h quote volume >= $2M AND a 30-day median daily dollar volume >= $1.5M), and >=450 contiguous 4h bars — then rank by 24h volume and cap at `maxAssets` (default 60). Scans run at 00:00 and 11:45 UTC; an empty or collapsed scan is rejected and the previous universe is kept.
       responses:
         '200':
           description: Universe snapshot
@@ -219,6 +220,7 @@ paths:
                   maxAssets: { type: integer }
                   updatedAt: { type: integer, nullable: true }
                   updatedBar: { type: integer, nullable: true }
+                  nextUpdateAt: { type: integer, description: first scheduled refresh slot (00:00 or 11:45 UTC) after now }
                   selected: { type: array, items: { type: string } }
                   candidates: { type: integer }
                   rows: { type: array, items: { $ref: '#/components/schemas/UniverseRow' } }

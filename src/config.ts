@@ -64,7 +64,7 @@ export const config = {
   executionBase: mode === 'test' ? 'paper' : binanceBase,
   /** Public market data (candles, symbol list, paper prices). Always mainnet. */
   dataBase: strip(process.env.BINANCE_DATA_URL ?? 'https://api.binance.com'),
-  /** Binance product metadata used for the monitoring/seed tags (not exposed by exchangeInfo). Empty disables it. */
+  /** Binance product metadata used for the Monitoring / bStocks tags (not exposed by exchangeInfo). Empty disables it. */
   universeTagsUrl: process.env.UNIVERSE_TAGS_URL !== undefined
     ? process.env.UNIVERSE_TAGS_URL.trim()
     : 'https://www.binance.com/bapi/asset/v2/public/asset-service/product/get-products',

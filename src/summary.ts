@@ -33,8 +33,8 @@ function universeSummary(): string {
   const vol = rows.reduce((a, r) => a + (r.quoteVolume24h || 0), 0)
   const top = rows.slice(0, 3).map((r) => r.symbol.replace(/USDT$/, '')).join(', ')
   const funnel = uf.total > 0
-    ? `${count(uf.total)} symbols → ${count(uf.eligible)} eligible → ${count(uf.volumeOk)} ≥ $${compactUsd(P.universe.volume24hMinUsd)}/24h → ${count(uf.historyOk)} ≥ ${P.universe.historyBars} bars`
-    : `${count(uf.volumeOk)} volume candidates → ${count(uf.historyOk)} ≥ ${P.universe.historyBars} bars`
+    ? `${count(uf.total)} symbols → ${count(uf.eligible)} eligible → ${count(uf.volumeOk)} ≥ $${compactUsd(P.universe.volume24hMinUsd)}/24h & $${compactUsd(P.universe.medianDailyMinUsd)}/day median → ${count(uf.historyOk)} ≥ ${P.universe.historyBars} bars`
+    : `${count(uf.volumeOk)} liquidity candidates → ${count(uf.historyOk)} ≥ ${P.universe.historyBars} bars`
   const at = new Date(uf.updatedAt).toISOString().slice(0, 16).replace('T', ' ')
   return [
     `• funnel: ${funnel}`,

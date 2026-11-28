@@ -5,7 +5,7 @@ import { newBotState, newDay } from './engine'
 import { barIndex } from './time'
 import type { BotState, Position } from './types'
 
-export const SCHEMA_VERSION = 9
+export const SCHEMA_VERSION = 10
 
 export function migrate(db: Database, from: number): void {
   if (from < 2) v1ToV2(db)
@@ -16,6 +16,7 @@ export function migrate(db: Database, from: number): void {
   if (from < 7) v6ToV7(db)
   if (from < 8) v7ToV8(db)
   if (from < 9) v8ToV9(db)
+  if (from < 10) v9ToV10(db)
   db.query("INSERT INTO meta(key,value) VALUES('schema_version',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value").run(String(SCHEMA_VERSION))
 }
 
@@ -105,6 +106,7 @@ function v3ToV4(db: Database) {
         db.query('UPDATE bot_state SET state=? WHERE bot_id=?').run(JSON.stringify(st), s.bot_id)
       } catch { /* malformed: leave it to the operator */ }
     }
+    // Historical default: v9ToV10 upgrades this to 60. Kept as-is so the v4 migration stays frozen.
     db.query("INSERT OR IGNORE INTO meta(key,value) VALUES('universe_max_assets','50')").run()
   })()
 }
@@ -137,4 +139,17 @@ function v7ToV8(db: Database) {
 function v8ToV9(db: Database) {
   const has = db.query("SELECT 1 FROM pragma_table_info('bots') WHERE name='all_in'").get()
   if (has) db.exec('ALTER TABLE bots DROP COLUMN all_in')
+}
+
+/**
+ * v10 (universe filter v2): the liquidity layer now also requires a 30-day median daily volume, the schedule is
+ * two slots a day, and the default cap is 60. A stored 50 is the pre-v10 migration default (never an operator
+ * choice), so it is upgraded in place; any other stored value is left alone.
+ */
+function v9ToV10(db: Database) {
+  db.transaction(() => {
+    const row = db.query("SELECT value FROM meta WHERE key='universe_max_assets'").get() as { value: string } | null
+    if (row && Number(row.value) === 50) db.query("UPDATE meta SET value='60' WHERE key='universe_max_assets'").run()
+    db.query("INSERT OR IGNORE INTO meta(key,value) VALUES('universe_max_assets','60')").run()
+  })()
 }

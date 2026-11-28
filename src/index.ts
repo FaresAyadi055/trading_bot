@@ -19,9 +19,9 @@ import { skipStaleBars } from './runner'
 import { HttpError, parseCreate, parseUniverseConfig, parseUpdate, parseWhen } from './validate'
 import {
   deselectSymbol, getUniverseMax, markUniverseBar, saveUniverse,
-  setUniverseMax, universeRows, universeStatus, universeUpdatedBar,
+  setUniverseMax, universeRows, universeStatus,
 } from './universe_store'
-import { universeLooksBroken, type UniverseRow } from './universe'
+import { universeLooksBroken, universeSlotAt, type UniverseRow } from './universe'
 
 const app = new Hono<AppEnv>()
 
@@ -41,19 +41,27 @@ function syncWorker(force = false) {
 let universeReqId = 0
 let universeRequestedAt = 0
 const UNIVERSE_REQUEST_TTL = 15 * 60_000
+/** How often the schedule is checked. A due slot is retried on every tick until a scan records it. */
+const UNIVERSE_TICK_MS = 30_000
 
-/** Ask the worker for a new universe snapshot (at most once per 15 min while one is in flight). */
+/**
+ * Ask the worker for a new universe snapshot. It is due once per scheduled slot (00:00 and 11:45 UTC); a slot
+ * that fails or is missed stays due, so the next tick retries instead of waiting for the following day.
+ */
 function refreshUniverse(force = false) {
   const w = globalThis.__tbWorker
   if (!w) return false
-  const bar = Math.floor(Date.now() / BAR_MS) - 1
-  const last = universeUpdatedBar()
-  const due = last == null || bar - last >= P.universe.refreshBars
-  if (!force && !due) return false
-  if (!force && universeRequestedAt && Date.now() - universeRequestedAt < UNIVERSE_REQUEST_TTL) return false
-  universeRequestedAt = Date.now()
+  const now = Date.now()
+  const slot = universeSlotAt(now)
+  const lastSlot = Number(getMeta('universe_slot') ?? 0) || 0
+  if (!force && lastSlot >= slot) return false
+  // A slot that lands on a 4h boundary must wait for that boundary's candle cycle: the snapshot and the signal
+  // pass have to be built from the same closed bar, and the scan must not run while a fetch is in flight.
+  if (!force && slot % BAR_MS === 0 && (Number(getMeta('worker_last_cycle') ?? 0) || 0) < slot) return false
+  if (!force && universeRequestedAt && now - universeRequestedAt < UNIVERSE_REQUEST_TTL) return false
+  universeRequestedAt = now
   setMeta('universe_progress', 'requested')
-  w.postMessage({ type: 'universe', id: ++universeReqId, maxAssets: getUniverseMax() })
+  w.postMessage({ type: 'universe', id: ++universeReqId, maxAssets: getUniverseMax(), slot })
   return true
 }
 
@@ -98,6 +106,7 @@ function startWorker() {
       }
       saveUniverse(rows, selected)
       universeRequestedAt = 0
+      setMeta('universe_slot', String(m.slot ?? universeSlotAt(m.at)))
       if (counts) {
         setMeta('universe_total_symbols', String(counts.total ?? 0))
         setMeta('universe_eligible_symbols', String(counts.eligible ?? 0))
@@ -109,7 +118,9 @@ function startWorker() {
       syncWorker(true)
       console.log(`[universe] ${selected.length}/${getUniverseMax()} selected from ${rows.length} candidates in ${Math.round((m.at - m.startedAt) / 1000)}s`)
     } else if (m.type === 'universeError') {
-      universeRequestedAt = Date.now()
+      // A retryable error (the boundary bar is not published yet) must not burn the back-off window: clearing
+      // the timestamp lets the next schedule tick retry as soon as the exchange catches up.
+      universeRequestedAt = m.retryable ? 0 : Date.now()
       setMeta('universe_progress', 'error')
       setMeta('universe_error', `${new Date().toISOString()} ${m.message}`)
       console.error('[universe]', m.message)
@@ -274,6 +285,9 @@ if (!process.env.NO_WORKER) {
   syncUniverseToBots()
   startWorker()
   refreshUniverse(true)
+  // Schedule tick: the 00:00 and 11:45 UTC slots are the only moments a new universe may be requested, and a
+  // slot that fails stays due, so this also acts as the retry loop.
+  setInterval(() => { try { refreshUniverse() } catch (e) { console.error('[universe]', e) } }, UNIVERSE_TICK_MS)
   void flushNotifications()
   setInterval(() => void monitorTick().then(() => flushNotifications()).catch((e) => console.error('[monitor]', e)), config.stopPollMs)
   void executeAll().catch((e) => console.error('[executeAll]', e))

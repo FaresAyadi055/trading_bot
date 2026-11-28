@@ -2,7 +2,7 @@
 // The max size is configurable through the API and stored in meta (`universe_max_assets`).
 import { db, tx, getMeta, setMeta } from './db'
 import { P } from './params'
-import type { UniverseRow } from './universe'
+import { liquidityOk, nextUniverseSlot, type UniverseRow } from './universe'
 
 const clampMax = (n: number) => Math.max(1, Math.min(500, Math.floor(n)))
 
@@ -60,11 +60,13 @@ export interface UniverseFunnel {
 export function universeFunnel(): UniverseFunnel {
   const rows = universeRows()
   const count = (key: string) => Number(getMeta(key) ?? 0) || 0
+  // Keep the funnel sequential: layer 3 is measured only on the candidates that survived layer 2.
+  const liquid = rows.filter(liquidityOk)
   return {
     total: count('universe_total_symbols'),
     eligible: count('universe_eligible_symbols'),
-    volumeOk: rows.length,
-    historyOk: rows.filter((r) => r.historyOk).length,
+    volumeOk: liquid.length,
+    historyOk: liquid.filter((r) => r.historyOk).length,
     selected: rows.filter((r) => r.selected).length,
     maxAssets: getUniverseMax(),
     updatedAt: universeUpdatedAt() ?? (rows.length ? Math.max(...rows.map((r) => r.updatedAt)) : null),
@@ -83,6 +85,7 @@ export function universeStatus() {
     maxAssets: getUniverseMax(),
     updatedAt: universeUpdatedAt(),
     updatedBar: universeUpdatedBar(),
+    nextUpdateAt: nextUniverseSlot(Date.now()),
     selected: sel.map((r) => r.symbol),
     candidates: all.length,
     rows: all,

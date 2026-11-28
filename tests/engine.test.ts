@@ -39,7 +39,7 @@ beforeAll(async () => {
 function select(symbols: string[]) {
   m.db.query('DELETE FROM universe').run()
   const ins = m.db.query('INSERT INTO universe(symbol,selected,rank,metrics,reason,updated_at,added_at) VALUES(?,?,?,?,?,?,?)')
-  const data = (i: number) => JSON.stringify({ quoteVolume24h: 1e9 - i, bars: 500, contiguous: true, historyOk: true, lastBar: 0 })
+  const data = (i: number) => JSON.stringify({ quoteVolume24h: 1e9 - i, medianDailyUsd: 1e9, bars: 500, contiguous: true, historyOk: true, lastBar: 0 })
   symbols.forEach((s, i) => ins.run(s, 1, i + 1, data(i), '', Date.now(), Date.now()))
 }
 beforeEach(() => { for (const b of m.bots.listBots()) m.bots.deleteBot(b.id, 'now') })

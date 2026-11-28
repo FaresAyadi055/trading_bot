@@ -23,29 +23,29 @@
 | costs: slip | **0.001-0.002 for alts**, tiered by volume/spread (0.0005 for BTC/ETH) | Mid-cap alts at breakout opens cost more |
 | costs: stop slip | **stress test at 5×** | Stops fill in the worst conditions |
 
-## Universe Filter Conditions 24H:
+## Universe Filter Conditions:
 ## Universe filter for Donchian-40 / EMA200 / 4h long-only
 
-These filters select assets where this specific setup has structural reasons to work: enough liquidity to enter and exit cleanly, enough volatility to pay for costs, and a tendency to trend rather than chop. All are computed on closed 4h data and refreshed daily.
+These filters select assets where this specific setup has structural reasons to work: enough liquidity to enter and exit cleanly, enough volatility to pay for costs, and a tendency to trend rather than chop. All are computed on closed bars and refreshed twice a day, at **00:00 and 11:45 UTC**.
 
 | # | filter | condition | why |
 |---|---|---|---|
-| 1 | **Eligibility** | status TRADING, quote = USDT, spot allowed, no monitoring/seed tag, not a stablecoin, leveraged token, or wrapped/pegged asset (WBTC, WBETH, etc.) | Pegged and leveraged assets have no real breakouts and distort rankings |
-| 2 | **Liquidity** | 24h quote volume ≥ $10M | filtering low volume markets |
+| 1 | **Eligibility** | status TRADING, quote = USDT, spot allowed, no `Monitoring` or `bStocks` tag (`Seed` listings are allowed), not a stablecoin, leveraged token, or wrapped/pegged asset (WBTC, WBETH, etc.) | Pegged, leveraged and tokenized-equity assets have no real crypto breakouts and distort rankings |
+| 2 | **Liquidity** | 24h quote volume ≥ $2M over the 24 closed 1h bars **and** 30-day median daily dollar volume ≥ $1.5M | filters low-volume markets while the median rejects one-off volume spikes |
 | 3 | **History** | at least 450 contiguous 4h bars (about 75 days), no gaps | Matches `dataOk` at 400 bars, plus a buffer for the Donchian-40 and ATR warmup |
 
 
-## filtering results:
-### layer 1: 3750 => 516 assets
-### layer 2: 516 => 40 ~ 30 assets
-### layer 3: removes 2 ~ 4 assets
-### daily universe size: 25 ~ 40 assets
+## filtering results (2026-11-28 snapshot):
+### layer 1: 3756 => 357 assets
+### layer 2: 357 => 43 assets
+### layer 3: removes 0 ~ 5 assets
+### universe size: 40 ~ 60 assets (cap 60)
 
 
 **Notes**
 - **Use structural properties, not strategy results.** Don't select pairs by how well this strategy backtested on them, since that is in-sample selection and will overfit. Filters 6-8 are properties of the price series, not of the strategy's P&L.
 - **Cross-asset correlation.** Many alts move with BTC, so one-trade-at-a-time matters here. If the top-ranked candidates are all alts in the same sector, the score ranking is picking essentially the same bet. Optionally cap the universe at 3-5 names per sector or a high-correlation cluster.
-- **Stale-pair check each scan.** Between daily refreshes, re-verify status and spread, and drop a pair on a delisting or monitoring announcement. Never drop the symbol of an open position.
-- **Backtest it point-in-time.** Rebuild the universe daily using only data available that day, including delisted pairs. Otherwise filters 3 and 9 leak look-ahead information.
+- **Stale-pair check each scan.** Between the 00:00 and 11:45 UTC refreshes, re-verify status and spread, and drop a pair on a delisting or monitoring announcement. Never drop the symbol of an open position.
+- **Backtest it point-in-time.** Rebuild the universe at each scan slot using only data available at that moment, including delisted pairs. Otherwise filters 3 and 9 leak look-ahead information.
 - **Check filter value individually.** As with the entry filters, remove each one and compare expectancy and drawdown. Filters 6, 8, and 10 are the most likely to matter, and 9 is the most likely to be redundant with the entry rules.
 - **Thresholds are starting points.** Liquidity and spread levels depend on your account size. Scale 3-5 to your position size, and if you trade a small account, you can relax them.

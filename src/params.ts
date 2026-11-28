@@ -70,16 +70,25 @@ export const P = {
   /** Cost gate: round-trip cost (fees + 5x stop slippage) must be ≤ this fraction of the worst-case stop distance (R). */
   maxCostInR: 0.15,
 
-  // ---- dynamic universe filter (refreshed every 6 closed 4h bars = 24h) ----
-  // Deliberately limited to three layers: eligibility, 24h volume, and history.
+  // ---- dynamic universe filter (refreshed twice a day, at 00:00 and 11:45 UTC) ----
+  // Deliberately limited to three layers: eligibility, liquidity, and history. Liquidity needs BOTH a 24h
+  // floor and a 30-day median floor: the median is what stops a single volume spike from buying a slot.
   universe: {
     /** Default maximum; the live value is stored in meta.universe_max_assets and is API-editable. */
     maxDefault: 60,
-    /** Layer 2: minimum 24h quote volume (USDT). */
-    volume24hMinUsd: 10_000_000,
+    /** Layer 2a: minimum 24h quote volume (USDT), measured over the 24 closed 1h bars ending at the update. */
+    volume24hMinUsd: 2_000_000,
+    /** Layer 2b: minimum median daily dollar volume over the last `medianDailyDays` complete days. */
+    medianDailyMinUsd: 1_500_000,
+    /** Days in the median: 30 non-overlapping 24h windows, each made of 6 closed 4h bars. */
+    medianDailyDays: 30,
     /** Layer 3: minimum contiguous 4h bars (matches the EMA warmup plus a buffer). */
     historyBars: 450,
-    refreshBars: 6,
+    /**
+     * Refresh slots, in hours UTC. 00:00 is the daily close / Asian open (the 20:00 bar closes exactly then);
+     * 11:45 is just before the 12:00 bar, so the London session's volume reaches the ranking.
+     */
+    updateHoursUtc: [0, 11.75],
     /** Reject a scan that keeps less than this fraction of a previously healthy selection (data failure). */
     minRetainFraction: 0.5,
   },

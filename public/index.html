@@ -145,7 +145,7 @@ function universePanel(){
   const progress=s?.progress&&s.progress!=='done'?` · scan ${esc(s.progress)}`:'';
   return `<div class="card"><div class="row" style="justify-content:space-between"><strong>Dynamic universe</strong>
     <span class="mut">${sel.length} / ${u.maxAssets} selected · ${u.candidates} candidates · refreshed ${timeAgo(u.updatedAt)}${progress} · <a href="#" data-act="universe-refresh">refresh now</a></span></div>
-    <div class="sel">${sel.map(x=>`<span class="badge" title="${esc(rows.find(r=>r.symbol===x)?.reason||'')}">${esc(x.replace('USDT',''))}</span>`).join('')||'<span class="mut">No asset passes the filters yet — a scan runs every 24h (6 closed 4h bars).</span>'}</div>
+    <div class="sel">${sel.map(x=>`<span class="badge" title="${esc(rows.find(r=>r.symbol===x)?.reason||'')}">${esc(x.replace('USDT',''))}</span>`).join('')||'<span class="mut">No asset passes the filters yet — a scan runs twice a day, at 00:00 and 11:45 UTC.</span>'}</div>
     <div class="row" style="margin-top:6px"><label style="margin:0">Max assets</label><input id="umax" type="number" min="1" max="500" step="1" value="${u.maxAssets}" style="width:90px"><button data-act="universe-save">Save</button>${s?.error?`<span class="dn" style="font-size:12px">${esc(s.error)}</span>`:''}</div>
   </div>`;
 }

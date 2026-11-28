@@ -37,11 +37,11 @@ const { setExchange } = await import('../src/exchange')
 const { MockExchange } = await import('./mock_exchange')
 const acct = new MockExchange(10_000, { BTCUSDT: 100, ETHUSDT: 100, PEPEUSDT: 100, DOGEUSDT: 100 })
 setExchange(acct)
-// Seed the dynamic universe (the live app fills it from Binance every 24h; the mock server has no ticker feed).
+// Seed the dynamic universe (the live app fills it from Binance twice a day; the mock server has no ticker feed).
 const { db, setMeta } = await import('../src/db')
 {
   const ins = db.query('INSERT INTO universe(symbol,selected,rank,metrics,reason,updated_at,added_at) VALUES(?,?,?,?,?,?,?)')
-  const data = (i: number) => JSON.stringify({ quoteVolume24h: 1e9 - i, bars: 500, contiguous: true, historyOk: true, lastBar: 0 })
+  const data = (i: number) => JSON.stringify({ quoteVolume24h: 1e9 - i, medianDailyUsd: 1e9, bars: 500, contiguous: true, historyOk: true, lastBar: 0 })
   ins.run('PEPEUSDT', 1, 1, data(1), '', Date.now(), Date.now())
   ins.run('DOGEUSDT', 1, 2, data(2), '', Date.now(), Date.now())
   setMeta('universe_max_assets', '50')

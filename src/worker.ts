@@ -6,8 +6,8 @@
 // request spacing, 429/418 Retry-After handling, one exchangeInfo / ticker call for the whole market, a 24h-volume
 // pre-filter, and only 452 klines per surviving candidate (the 450-bar history check).
 import { P } from './params'
-import { BAR_MS } from './time'
-import { historyCheck, eligibleSymbol, selectUniverse, type UniverseCandidate } from './universe'
+import { BAR_MS, lastClosedBar, lastClosedHour } from './time'
+import { historyCheck, eligibleSymbol, liquidityOk, medianDailyVolume, quoteVolume24h, selectUniverse, type UniverseCandidate } from './universe'
 import type { Candle } from './types'
 
 declare const self: { postMessage(m: unknown): void; onmessage: ((e: { data: any }) => void) | null }
@@ -79,7 +79,7 @@ async function exchangeInfo(): Promise<any[]> {
 }
 
 /**
- * Monitoring / seed tags from Binance's public product metadata. exchangeInfo does not expose them, so
+ * Monitoring / bStocks tags from Binance's public product metadata. exchangeInfo does not expose them, so
  * this is a best-effort extra request; a failure simply means the tag layer is skipped for this scan.
  */
 let tagCache: { at: number; tags: Map<string, string[]> } | null = null
@@ -97,7 +97,7 @@ async function symbolTags(): Promise<Map<string, string[]>> {
     tagCache = { at: Date.now(), tags }
     return tags
   } catch (e) {
-    console.warn('[universe] tag metadata unavailable, monitoring/seed filter skipped:', String(e))
+    console.warn('[universe] tag metadata unavailable, monitoring/bStocks filter skipped:', String(e))
     return new Map()
   }
 }
@@ -110,12 +110,12 @@ async function ticker24h(): Promise<Map<string, { quoteVolume: number }>> {
 /** Binance klines request weight by `limit`: 1–100 → 1, 101–500 → 2, 501–1000 → 5, 1001–1500 → 10. */
 const klineWeight = (limit: number) => (limit <= 100 ? 1 : limit <= 500 ? 2 : limit <= 1000 ? 5 : 10)
 
-/** Klines. `since` null = newest `bars` candles; otherwise only the missing tail. */
-async function klines(symbol: string, since: number | null, bars = 1000): Promise<Candle[]> {
+/** Klines. `since` null = newest `bars` candles; otherwise only the missing tail (4h only). */
+async function klines(symbol: string, since: number | null, bars = 1000, interval = '4h'): Promise<Candle[]> {
   const now = Date.now()
   const stale = since == null || (now - since) / BAR_MS > 990
   const limit = stale ? bars : Math.min(bars, Math.max(2, Math.ceil((now - since) / BAR_MS) + 2))
-  const url = `${base}/api/v3/klines?symbol=${symbol}&interval=4h&limit=${limit}${stale ? '' : `&startTime=${since}`}`
+  const url = `${base}/api/v3/klines?symbol=${symbol}&interval=${interval}&limit=${limit}${stale ? '' : `&startTime=${since}`}`
   const rows = (await getJson(url, klineWeight(limit))) as any[][]
   return rows.filter((r) => Number(r[6]) < now).map((r) => ({ t: Number(r[0]), o: +r[1], h: +r[2], l: +r[3], c: +r[4], v: +r[5] }))
 }
@@ -154,44 +154,93 @@ async function cycle() {
 }
 
 // ---------------------------------------------------------------- dynamic universe scan
-// Three layers only: eligibility (exchangeInfo), 24h quote volume, >=450 contiguous bars.
-// Survivors are ranked by 24h volume and capped at `maxAssets`.
-interface UniverseReq { id: number; maxAssets: number }
+// Three layers only: eligibility (exchangeInfo + product tags), liquidity (24h volume AND a 30-day median
+// daily volume), and >=450 contiguous bars. Survivors rank by 24h volume and cap at `maxAssets`.
+interface UniverseReq { id: number; maxAssets: number; slot: number }
+
+/** The scan must never overlap a 4h candle fetch: both read the same bars and share the rate budget. */
+async function awaitIdle(deadlineMs = 5 * 60_000): Promise<void> {
+  const deadline = Date.now() + deadlineMs
+  while (running && Date.now() < deadline) await sleep(500)
+}
+
+/**
+ * Wait until the exchange has published both the 4h bar and the 1h bar the snapshot is anchored on. The universe
+ * snapshot and the signal pass must be built from the same closed bar: ranking on a tail that is one bar short
+ * would shift every median window and admit/drop assets for a whole slot.
+ */
+async function awaitBars(expect4h: number, expect1h: number, deadlineMs = 120_000): Promise<boolean> {
+  const deadline = Date.now() + deadlineMs
+  for (;;) {
+    try {
+      const [c4, c1] = await Promise.all([klines(P.regimeAnchor, null, 2), klines(P.regimeAnchor, null, 2, '1h')])
+      const last4 = c4.length ? c4[c4.length - 1]!.t : 0
+      const last1 = c1.length ? c1[c1.length - 1]!.t : 0
+      if (last4 >= expect4h && last1 >= expect1h) return true
+    } catch { /* retry until the deadline */ }
+    if (Date.now() >= deadline) return false
+    await sleep(5_000)
+  }
+}
 
 async function scanUniverse(req: UniverseReq) {
   if (universeRunning) { post({ type: 'universeError', id: req.id, message: 'a universe scan is already running' }); return }
   universeRunning = true
   const started = Date.now()
   try {
+    await awaitIdle()
     const info = await exchangeInfo()
     const tags = await symbolTags()
     const eligible = info.filter((s) => eligibleSymbol({ ...s, tags: tags.get(s.symbol) }))
     const ticker = await ticker24h()
+    // The ticker is only a cheap pre-filter: the exact 24h volume is re-measured from closed 1h candles below.
+    // Half the floor leaves room for the difference between the rolling window and the bar-aligned one.
+    const preFloor = P.universe.volume24hMinUsd * 0.5
     const pre = eligible
-      .filter((s) => (ticker.get(s.symbol)?.quoteVolume ?? 0) >= P.universe.volume24hMinUsd)
+      .filter((s) => (ticker.get(s.symbol)?.quoteVolume ?? 0) >= preFloor)
       .sort((a, b) => (ticker.get(b.symbol)?.quoteVolume ?? 0) - (ticker.get(a.symbol)?.quoteVolume ?? 0))
 
+    // Anchor the snapshot on the newest bar that is closed right now, and do not rank until it is published.
+    const expect4h = lastClosedBar()
+    const expect1h = lastClosedHour()
+    if (!(await awaitBars(expect4h, expect1h))) {
+      post({ type: 'universeError', id: req.id, retryable: true, message: `bar ${new Date(expect4h).toISOString()} is not published yet` })
+      return
+    }
+
     const candidates: UniverseCandidate[] = []
-    let done = 0
+    let done = 0, stale = 0, noVolume = 0
     for (const s of pre) {
       try {
         // 452 bars leave one bar of margin after dropping the still-open candle (need 450 closed).
-        const cs = await klines(s.symbol, null, P.universe.historyBars + 2)
-        candidates.push({
-          symbol: s.symbol,
-          quoteVolume24h: ticker.get(s.symbol)?.quoteVolume ?? 0,
-          ...historyCheck(cs),
-        })
+        const [cs, h1] = await Promise.all([
+          klines(s.symbol, null, P.universe.historyBars + 2),
+          klines(s.symbol, null, 26, '1h'),
+        ])
+        // Anchor every symbol on the snapshot bar, even if this scan spans the next 4h boundary: a symbol that is
+        // behind the bar, or missing it, is dropped rather than ranked on a stale/mixed tail.
+        const i = cs.findIndex((c) => c.t === expect4h)
+        if (i < 0) { stale++; continue }
+        const at = i === cs.length - 1 ? cs : cs.slice(0, i + 1)
+        const qv24 = quoteVolume24h(h1, expect1h)
+        if (!Number.isFinite(qv24)) { noVolume++; continue }
+        candidates.push({ symbol: s.symbol, quoteVolume24h: qv24, medianDailyUsd: medianDailyVolume(at, P.universe.medianDailyDays, expect4h), ...historyCheck(at) })
       } catch (e) {
         if (!(e instanceof FetchError && e.permanent)) post({ type: 'error', symbol: s.symbol, message: String(e) })
       }
       if (++done % 20 === 0) post({ type: 'universeProgress', id: req.id, done, total: pre.length })
     }
+    if (stale || noVolume) console.warn(`[universe] skipped ${stale} stale / ${noVolume} incomplete-volume symbol(s) at ${new Date(expect4h).toISOString()}`)
 
     const { rows, selected } = selectUniverse(candidates, { maxAssets: req.maxAssets })
     post({
-      type: 'universeResult', id: req.id, at: Date.now(), startedAt: started, rows, selected,
-      counts: { total: info.length, eligible: eligible.length, volumeOk: pre.length },
+      type: 'universeResult', id: req.id, at: Date.now(), startedAt: started, slot: req.slot, rows, selected,
+      counts: {
+        total: info.length,
+        eligible: eligible.length,
+        volumeOk: candidates.filter(liquidityOk).length,
+        historyOk: candidates.filter((c) => c.historyOk).length,
+      },
     })
   } catch (e) {
     post({ type: 'universeError', id: req.id, message: String(e) })
