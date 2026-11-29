@@ -27,14 +27,19 @@ test('v1 database is upgraded in place: open position kept, tables reshaped', ()
   db.query("INSERT INTO bot_asset_state VALUES ('b1','ETHUSDT',900,?)").run(JSON.stringify({ ...base, pendingOrder: { type: 'ENTRY', strategy: 'A', signalAtr: 1, queuedBar: 1 } }))
   db.query("INSERT INTO transactions(bot_id,ts,action,cash_after) VALUES ('b1',1,'BUY',700)").run()
   ensureSchema(db)
-  expect((db.query("SELECT value FROM meta WHERE key='schema_version'").get() as any).value).toBe('2')
+  expect((db.query("SELECT value FROM meta WHERE key='schema_version'").get() as any).value).toBe('11')
+  expect((db.query("SELECT tp_pct, breakeven FROM bots WHERE id='b1'").get() as any)).toMatchObject({ tp_pct: null, breakeven: 0 })
+  expect((db.query("SELECT value FROM meta WHERE key='universe_max_assets'").get() as any).value).toBe('60')
   const row = db.query("SELECT last_processed_bar l, state s FROM bot_state WHERE bot_id='b1'").get() as any
   const st = JSON.parse(row.s)
   expect(row.l).toBe(900)
-  expect(st.position).toMatchObject({ symbol: 'BTCUSDT', strategy: 'C', qty: 3, riskUsdt: 12, ratcheted: true })
+  expect(st.position).toMatchObject({ symbol: 'BTCUSDT', strategy: 'A', qty: 3, riskUsdt: 12, ratcheted: true })
+  expect(st.position.restingStop).toBe(92)
+  expect(st.position.slip).toBe(0.001)
   expect(st.pending).toBeNull() // unfilled entries are dropped
   expect(st.cooldown).toBe(3)
   expect(st.regime.state).toBe(1)
+  expect(st.frozenUntil).toEqual({ A: 0 })
   expect(db.query("SELECT 1 FROM sqlite_master WHERE name='bot_asset_state'").get()).toBeNull()
   expect(db.query("SELECT 1 FROM pragma_table_info('transactions') WHERE name='notified'").get()).toBeNull()
   expect((db.query('SELECT COUNT(*) n FROM transactions').get() as any).n).toBe(1)
@@ -42,11 +47,55 @@ test('v1 database is upgraded in place: open position kept, tables reshaped', ()
   expect((db.query('SELECT COUNT(*) n FROM bot_state').get() as any).n).toBe(1)
 })
 
-test('fresh database starts at v2 and matches schema.sql', () => {
+test('fresh database starts at v11 and matches schema.sql', () => {
   const db = new Database(':memory:')
   ensureSchema(db)
-  expect((db.query("SELECT value FROM meta WHERE key='schema_version'").get() as any).value).toBe('2')
-  for (const t of ['bot_state', 'notifications', 'candles', 'symbol_features', 'bots', 'transactions', 'events', 'meta'])
+  expect((db.query("SELECT value FROM meta WHERE key='schema_version'").get() as any).value).toBe('11')
+  for (const t of ['bot_state', 'notifications', 'candles', 'symbol_features', 'bots', 'transactions', 'events', 'universe', 'paper_account', 'paper_orders', 'meta'])
     expect(db.query("SELECT 1 FROM sqlite_master WHERE name=?").get(t)).not.toBeNull()
-  expect(readFileSync(new URL('../schema.sql', import.meta.url), 'utf8')).toContain('version 2')
+  expect(db.query("SELECT 1 FROM pragma_table_info('bots') WHERE name='all_in'").get()).toBeNull()
+  expect(db.query("SELECT 1 FROM pragma_table_info('bots') WHERE name='tp_pct'").get()).not.toBeNull()
+  expect(db.query("SELECT 1 FROM pragma_table_info('bots') WHERE name='breakeven'").get()).not.toBeNull()
+  expect(readFileSync(new URL('../schema.sql', import.meta.url), 'utf8')).toContain('version 11')
+})
+
+test('v10 -> v11 (4h -> 1h): 4h market data dropped, bar indices x4, wall-clock timers preserved', () => {
+  const db = new Database(':memory:')
+  ensureSchema(db) // fresh v11 tables
+  // rewind to a v10 database holding 4h data and 4h-indexed state
+  db.query("UPDATE meta SET value='10' WHERE key='schema_version'").run()
+  db.query("INSERT OR REPLACE INTO meta VALUES ('universe_slot','123')").run()
+  db.query("INSERT OR REPLACE INTO meta VALUES ('universe_updated_bar','99')").run()
+  db.query("INSERT INTO candles VALUES ('BTCUSDT',14400000,1,1,1,1,1)").run()
+  db.query("INSERT INTO symbol_features VALUES ('BTCUSDT',14400000,'{}',1)").run()
+  db.query("INSERT INTO bots(id,name,assets,initial_capital,cash,status,created_at,updated_at) VALUES ('b1','n','[\"BTCUSDT\"]',1000,900,'active',1,1)").run()
+  const st = {
+    position: { symbol: 'BTCUSDT', barsHeld: 7 }, pending: { kind: 'exit', symbol: 'BTCUSDT', strategy: 'A', queuedBar: 120_000 },
+    peak: 1000, pauseUntil: 120_042, cooldown: 3, consecutiveLosses: 1, frozenUntil: { A: 120_100 }, rHistory: { A: [] },
+    closedR: [{ bar: 119_990, r: -1 }, { bar: 120_000, r: 0.5 }], regime: { state: 1, pending: null, count: 0 }, counters: {},
+    day: { startBar: 119_994, lines: [], signals: { A: 0 }, blocked: {}, trades: 0, pnl: 0 },
+    blockNotified: { 'XUSDT:A:cooldown': 119_999 }, exitNow: { reason: 'STOP', bar: 120_001, t: 5 },
+  }
+  db.query('INSERT INTO bot_state(bot_id,last_processed_bar,state) VALUES (?,?,?)').run('b1', 1_700_000_000_000, JSON.stringify(st))
+  ensureSchema(db)
+  expect((db.query("SELECT value FROM meta WHERE key='schema_version'").get() as any).value).toBe('11')
+  expect((db.query('SELECT COUNT(*) n FROM candles').get() as any).n).toBe(0)
+  expect((db.query('SELECT COUNT(*) n FROM symbol_features').get() as any).n).toBe(0)
+  expect(db.query("SELECT 1 FROM meta WHERE key='universe_slot'").get()).toBeNull() // forces a rescan from 1h bars
+  expect((db.query("SELECT value FROM meta WHERE key='universe_updated_bar'").get() as any).value).toBe('399')
+  const row = db.query("SELECT last_processed_bar l, state s FROM bot_state WHERE bot_id='b1'").get() as any
+  const out = JSON.parse(row.s)
+  expect(row.l).toBe(1_700_000_000_000) // open_time in ms is unchanged
+  expect(out.pauseUntil).toBe(480_168)
+  expect(out.frozenUntil.A).toBe(480_400)
+  expect(out.pending.queuedBar).toBe(480_000)
+  expect(out.closedR.map((x: any) => x.bar)).toEqual([479_960, 480_000])
+  expect(out.day.startBar).toBe(479_976)
+  expect(out.blockNotified['XUSDT:A:cooldown']).toBe(479_996)
+  expect(out.exitNow.bar).toBe(480_004)
+  // relative counters are counts of bars and are left alone
+  expect(out.cooldown).toBe(3)
+  expect(out.position.barsHeld).toBe(7)
+  ensureSchema(db) // idempotent: a second boot must not multiply again
+  expect(JSON.parse((db.query("SELECT state s FROM bot_state WHERE bot_id='b1'").get() as any).s).pauseUntil).toBe(480_168)
 })

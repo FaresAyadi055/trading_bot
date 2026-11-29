@@ -1,11 +1,13 @@
-import { test, expect, beforeAll } from 'bun:test'
+import { test, expect, beforeAll, beforeEach } from 'bun:test'
 process.env.DB_PATH = ':memory:'
+process.env.MODE = 'test'
 process.env.NO_WORKER = '1'
 process.env.ACCESS_TOKEN = 'test-token'
 process.env.TELEGRAM_BOT_TOKEN = 'x'
 process.env.TELEGRAM_CHAT_ID = '1'
 
-const BAR = 4 * 3600_000
+import { BAR_MS } from '../src/time'
+const BAR = BAR_MS
 // closed candles ending ~now so "fresh" notifications fire
 const END = Math.floor(Date.now() / BAR) * BAR - BAR
 function candles(n: number, crashAt: number, seed = 0) {
@@ -14,11 +16,12 @@ function candles(n: number, crashAt: number, seed = 0) {
   const T0 = END - (n - 1) * BAR
   for (let i = 0; i < n; i++) {
     const noise = Math.sin(i * 1.7 + seed) * 0.3
-    const drift = i < crashAt ? 0.004 : -0.03
+    // 1.5% drift gives a ~1.7% ATR (synthetic data) while keeping the trend clean enough to score.
+    const drift = i < crashAt ? 0.015 : -0.03
     const o = p
     p = Math.max(1, p * (1 + drift + noise * 0.01))
     const c = p
-    out.push({ t: T0 + i * BAR, o, h: Math.max(o, c) * 1.003, l: Math.min(o, c) * 0.997, c, v: i % 5 === 0 ? 300 : 100 })
+    out.push({ t: T0 + i * BAR, o, h: Math.max(o, c) * 1.003, l: Math.min(o, c) * 0.997, c, v: i % 5 === 0 ? 3_000_000 : 1_000_000 })
   }
   return out
 }
@@ -28,8 +31,22 @@ beforeAll(async () => {
   m = {
     bots: await import('../src/bots'), runner: await import('../src/runner'), db: (await import('../src/db')).db,
     ind: await import('../src/indicators'), strat: await import('../src/strategy'), v: await import('../src/validate'),
-    sym: await import('../src/symbols'), feat: await import('../src/features'),
+    sym: await import('../src/symbols'), feat: await import('../src/features'), engine: await import('../src/engine'),
+    types: await import('../src/types'),
   }
+})
+
+/** Seed the dynamic universe (the only source of a bot's asset list now). */
+function select(symbols: string[]) {
+  m.db.query('DELETE FROM universe').run()
+  const ins = m.db.query('INSERT INTO universe(symbol,selected,rank,metrics,reason,updated_at,added_at) VALUES(?,?,?,?,?,?,?)')
+  const data = (i: number) => JSON.stringify({ quoteVolume24h: 1e9 - i, medianDailyUsd: 1e9, bars: 500, contiguous: true, historyOk: true, lastBar: 0 })
+  symbols.forEach((s, i) => ins.run(s, 1, i + 1, data(i), '', Date.now(), Date.now()))
+}
+beforeEach(() => { for (const b of m.bots.listBots()) m.bots.deleteBot(b.id, 'now') })
+const position = (symbol: string) => ({
+  symbol, strategy: 'A', entryTs: 1, entryFill: 100, qty: 1, notional: 100, initialStop: 97, stop: 97, hardStop: 96,
+  restingStop: 96, highestClose: 100, highestHigh: 100, ratcheted: false, barsHeld: 1, riskUsdt: 3, maxUnrealizedR: 0, slip: 0.001,
 })
 
 test('indicators: ema/er/quantile/population std/prior rank', () => {
@@ -63,16 +80,151 @@ test('cross-section: percentile rank, 0.5 for a single symbol', () => {
   expect([r.get('A'), r.get('B'), r.get('C')]).toEqual([0, 0.5, 1])
 })
 
-test('validation: replaces zod, collects issues, normalises symbols', () => {
-  expect(m.v.parseCreate({ assets: [' pepeusdt ', 'BTCUSDT'], capital: 100 }).assets).toEqual(['PEPEUSDT', 'BTCUSDT'])
-  const e = (() => { try { m.v.parseCreate({ assets: ['BTCUSDT', 'BTCUSDT', 'BTCBUSD'], capital: -1 }) } catch (x) { return x } })() as any
+test('validation: hand-written parsing, capital and universe config', () => {
+  const c = m.v.parseCreate({ name: '  my bot  ', capital: 100 })
+  expect(c.name).toBe('my bot')
+  expect(c.capital).toBe(100)
+  expect(m.v.parseCreate({ capital: 100, takeProfitPct: 20 }).takeProfitPct).toBe(20)
+  expect(m.v.parseCreate({ capital: 100, breakeven: true }).breakeven).toBe(true)
+  expect(() => m.v.parseCreate({ capital: 100, breakeven: 'yes' })).toThrow()
+  expect(() => m.v.parseCreate({ capital: 100, takeProfitPct: 201 })).toThrow()
+  expect(m.v.parseUpdate({ takeProfitPct: null }).takeProfitPct).toBeNull()
+  expect(m.v.parseUpdate({ takeProfitPct: 0 }).takeProfitPct).toBe(0)
+  const e = (() => { try { m.v.parseCreate({ capital: -1 }) } catch (x) { return x } })() as any
   expect(e.status).toBe(400)
-  expect(e.issues.length).toBeGreaterThanOrEqual(3)
+  expect(e.issues.length).toBeGreaterThanOrEqual(1)
+  expect(m.v.parseUniverseConfig({ maxAssets: 25 })).toEqual({ maxAssets: 25 })
+  expect(() => m.v.parseUniverseConfig({ maxAssets: 0 })).toThrow()
   expect(m.v.parseWhen(undefined)).toBe('after_exit')
   expect(() => m.v.parseWhen('later')).toThrow()
 })
 
-test('symbols: unknown pairs are rejected, already-known ones are not re-checked', async () => {
+test('sizing: every entry commits the whole cash allocation, with the standard ATR stop', () => {
+  select(['BTCUSDT'])
+  const bot = m.bots.createBot({ name: 'ai', capital: 100 })
+  const pend: any = { kind: 'entry', symbol: 'BTCUSDT', strategy: 'A', queuedBar: 1, atr: 1, stopAtr: 3, slip: 0.0005 }
+  const z = m.engine.sizeEntry(bot, pend, 100)
+  expect(z.ok).toBe(true)
+  if (!z.ok) return
+  expect(z.notional).toBe(100) // entire cash, not a risk budget or a position cap
+  expect(z.stop).toBeCloseTo(97, 10) // 3 ATR initial stop
+  expect(z.hard).toBeCloseTo(96.5, 10) // 3.5 ATR hard stop
+  expect(z.stopDist).toBeCloseTo(3.5 + 100 * 0.0005 * 5, 10)
+})
+
+test('trail: 3 ATR from the highest close, resting stop 0.75 ATR below', () => {
+  const makeState = () => {
+    const st = m.engine.newBotState(0)
+    st.position = {
+      symbol: 'BTCUSDT', strategy: 'A', entryTs: END, entryFill: 100, qty: 1, notional: 100,
+      initialStop: 97, stop: 97, hardStop: 96.5, restingStop: 96.5, highestClose: 100, highestHigh: 100,
+      ratcheted: false, barsHeld: 1, riskUsdt: 3.5, maxUnrealizedR: 0, slip: 0.001,
+    }
+    return st
+  }
+  const bar = (close: number, high: number, low: number) => ({
+    symbol: 'BTCUSDT', t: END, open: close, high, low, close, volume: 1, ema200: 90, atr14: 1,
+    donchian40: 95, donchianLow40: 80, volRatio: 2, persistenceEr: 0.8, relReturn: 0.1, atrPctPctl: 0.5,
+    volumeUsdMedian: 1e9, dataOk: true, signalA: false,
+  })
+  const run = () => {
+    const bot: any = { id: 'ai2', name: 'x', assets: ['BTCUSDT'], initial_capital: 100, cash: 0, status: 'active', pending_action: [] }
+    const st = makeState()
+    for (const r of [bar(100.5, 100.6, 99.5), bar(101, 101.2, 100.4), bar(110, 110.5, 105)])
+      m.engine.stepBot(bot, st, new Map([['BTCUSDT', r]]), END, m.types.newFx(), { now: Date.now(), fresh: true })
+    return st
+  }
+  const ai = run()
+  // the trail starts from entry (no breakeven floor) and never loosens
+  expect(ai.position!.stop).toBeCloseTo(107, 10) // highestClose - 3 ATR
+  expect(ai.position!.restingStop).toBeCloseTo(106.25, 10) // stop - 0.75 ATR
+})
+
+test('take-profit: intrabar exit at the net target', () => {
+  const bar = (close: number, high: number, low: number) => ({
+    symbol: 'BTCUSDT', t: END, open: close, high, low, close, volume: 1, ema200: 90, atr14: 1,
+    donchian40: 95, donchianLow40: 80, volRatio: 2, persistenceEr: 0.8, relReturn: 0.1, atrPctPctl: 0.5,
+    volumeUsdMedian: 1e9, dataOk: true, signalA: false,
+  })
+  const make = (tp: number | null) => {
+    const bot: any = { id: 'tp', name: 'tp', assets: ['BTCUSDT'], initial_capital: 100, cash: 0, tp_pct: tp, status: 'active', pending_action: [] }
+    const st = m.engine.newBotState(0)
+    st.position = {
+      symbol: 'BTCUSDT', strategy: 'A', entryTs: END, entryFill: 100, qty: 1, notional: 100,
+      initialStop: 97, stop: 97, hardStop: 96.5, restingStop: 96.5, highestClose: 100, highestHigh: 100,
+      ratcheted: false, barsHeld: 1, riskUsdt: 3.5, maxUnrealizedR: 0, slip: 0.001,
+    }
+    return { bot, st }
+  }
+  // 20% of the 100 USDT entry capital, grossed up for the 0.1% exit fee and 0.1% slip
+  const { bot, st } = make(20)
+  const tp = m.engine.takeProfitPrice(bot, st.position)
+  expect(tp).toBeCloseTo(120.24, 1)
+
+  const fx = m.types.newFx()
+  m.engine.stepBot(bot, st, new Map([['BTCUSDT', bar(119, 120.1, 118)]]), END, fx, { now: Date.now(), fresh: true })
+  expect(st.position).not.toBeNull() // high stayed below the target
+  m.engine.stepBot(bot, st, new Map([['BTCUSDT', bar(120, 121, 119)]]), END + BAR, fx, { now: Date.now(), fresh: true })
+  expect(st.position).toBeNull()
+  const sell = fx.tx.find((t: any) => t.action === 'SELL')!
+  expect(sell.exit_reason).toBe('TAKE_PROFIT')
+  expect(sell.pnl).toBeCloseTo(20, 1) // the dashboard's "new equity" minus the entry capital
+
+  // disabled threshold
+  const off = make(0)
+  expect(m.engine.takeProfitPrice(off.bot, off.st.position)).toBeNull()
+})
+
+test('optional stop-to-breakeven: +0.5R floors both stops at net breakeven, then trails up', () => {
+  const bar = (close: number, high: number, low: number, open = close) => ({
+    symbol: 'BTCUSDT', t: END, open, high, low, close, volume: 1, ema200: 90, atr14: 1,
+    donchian40: 95, donchianLow40: 80, volRatio: 2, persistenceEr: 0.8, relReturn: 0.1, atrPctPctl: 0.5,
+    volumeUsdMedian: 1e9, dataOk: true, signalA: false,
+  })
+  const make = (breakeven: boolean) => {
+    const bot: any = { id: 'be', name: 'be', assets: ['BTCUSDT'], initial_capital: 100, cash: 0, tp_pct: null, breakeven, status: 'active', pending_action: [] }
+    const st = m.engine.newBotState(0)
+    st.position = {
+      symbol: 'BTCUSDT', strategy: 'A', entryTs: END, entryFill: 100, qty: 1, notional: 100,
+      initialStop: 97, stop: 97, hardStop: 96.5, restingStop: 96.5, highestClose: 100, highestHigh: 100,
+      ratcheted: false, barsHeld: 1, riskUsdt: 3.5, maxUnrealizedR: 0, slip: 0.001,
+    }
+    return { bot, st }
+  }
+
+  const be = m.engine.breakevenPrice(make(true).st.position)
+  expect(be).toBeCloseTo(100.2002, 3) // 100 / (0.999 * 0.999)
+
+  // disabled: the old trail-only behaviour is untouched
+  const off = make(false)
+  m.engine.stepBot(off.bot, off.st, new Map([['BTCUSDT', bar(103, 104, 99)]]), END, m.types.newFx(), { now: Date.now(), fresh: true })
+  expect(off.st.position!.stop).toBeCloseTo(100, 6)
+  expect(off.st.position!.restingStop).toBeCloseTo(99.25, 6)
+
+  // enabled: +1.33R arms the floor; both stops sit at net breakeven + 0.15 ATR
+  const on = make(true)
+  m.engine.stepBot(on.bot, on.st, new Map([['BTCUSDT', bar(103, 104, 99)]]), END, m.types.newFx(), { now: Date.now(), fresh: true })
+  expect(on.st.position!.maxUnrealizedR).toBeCloseTo(4 / 3, 6)
+  expect(on.st.position!.stop).toBeCloseTo(be + 0.15, 6)
+  expect(on.st.position!.restingStop).toBeCloseTo(be + 0.15, 6)
+
+  // the trail climbs above breakeven; the resting stop follows 0.75 ATR below it
+  m.engine.stepBot(on.bot, on.st, new Map([['BTCUSDT', bar(108, 110, 105)]]), END + BAR, m.types.newFx(), { now: Date.now(), fresh: true })
+  expect(on.st.position!.stop).toBeCloseTo(105, 6)
+  expect(on.st.position!.restingStop).toBeCloseTo(104.25, 6)
+
+  // a pullback to the resting stop exits there (not at the old hard stop)
+  const fx = m.types.newFx()
+  m.engine.stepBot(on.bot, on.st, new Map([['BTCUSDT', bar(104.5, 105, 104, 104.5)]]), END + 2 * BAR, fx, { now: Date.now(), fresh: true })
+  expect(on.st.position).toBeNull()
+  const sell = fx.tx.find((t: any) => t.action === 'SELL')!
+  expect(sell.exit_reason).toBe('STOP')
+  expect(sell.price).toBeCloseTo(104.25 * (1 - 0.001 * 5), 6)
+  expect(sell.pnl).toBeGreaterThan(0)
+})
+
+test('symbols: unknown pairs are rejected, valid ones accepted', async () => {
+  for (const b of m.bots.listBots()) m.bots.deleteBot(b.id, 'now') // other test files may share the process
   const calls: string[][] = []
   m.sym.setSymbolValidator(async (s: string[]) => { calls.push(s); return s.map((x) => ({ symbol: x, ok: x !== 'FAKEUSDT', reason: 'unknown Binance symbol' })) })
   await expect(m.sym.assertTradable(['FAKEUSDT'])).rejects.toMatchObject({ status: 400 })
@@ -81,18 +233,23 @@ test('symbols: unknown pairs are rejected, already-known ones are not re-checked
 })
 
 test('any asset: buys the breakout, logs strategy + notifications, idempotent, rolling window constant', () => {
-  const bot = m.bots.createBot({ name: 't', assets: ['PEPEUSDT'], capital: 1000 })
-  const cs = candles(420, 330)
-  m.runner.upsertCandles('PEPEUSDT', cs)
-  // pretend the bot was live since bar 250
+  select(['PEPEUSDT'])
+  const bot = m.bots.createBot({ name: 't', capital: 1000 })
+  expect(bot.assets).toEqual(['PEPEUSDT'])
+  const cs = candles(520, 470)
+  m.runner.upsertCandles('PEPEUSDT', cs.slice(0, 251))
+  // pretend the bot was live since bar 250 and let time pass bar by bar (live mode never replays history)
   const { st } = m.bots.loadState(bot.id)
   m.bots.saveState(bot.id, st, cs[250].t)
-  m.runner.processAll(Date.now())
+  for (let i = 251; i < cs.length; i++) {
+    m.runner.upsertCandles('PEPEUSDT', [cs[i]])
+    m.runner.processAll(cs[i].t + BAR + 5000)
+  }
   const txs = m.db.query('SELECT * FROM transactions WHERE bot_id=? ORDER BY id').all(bot.id) as any[]
   const buys = txs.filter((t) => t.action === 'BUY'), sells = txs.filter((t) => t.action === 'SELL')
   expect(buys.length).toBeGreaterThan(0)
   expect(sells.length).toBeGreaterThan(0)
-  expect(['A', 'C']).toContain(buys[0].strategy)
+  expect(buys[0].strategy).toBe('A')
   expect(sells[0].exit_reason).toBeTruthy()
   const v = m.bots.botView(m.bots.getBot(bot.id))
   if (!v.position) expect(v.cash).toBeCloseTo(txs[txs.length - 1].cash_after, 6)
@@ -101,7 +258,7 @@ test('any asset: buys the breakout, logs strategy + notifications, idempotent, r
   expect(buyNote.text).toContain('Donchian')
   expect(notes.some((n) => n.kind === 'sell')).toBe(true)
   const n = txs.length
-  m.runner.processAll(Date.now())
+  m.runner.processAll(cs[cs.length - 1].t + BAR + 5000)
   expect((m.db.query('SELECT COUNT(*) n FROM transactions WHERE bot_id=?').get(bot.id) as any).n).toBe(n)
   m.runner.upsertCandles('PEPEUSDT', cs)
   expect((m.db.query("SELECT COUNT(*) n FROM candles WHERE symbol='PEPEUSDT'").get() as any).n).toBeLessThanOrEqual(1000)
@@ -109,18 +266,22 @@ test('any asset: buys the breakout, logs strategy + notifications, idempotent, r
 })
 
 test('data pulling: only assets an active bot listens to; a bot in a trade needs only its asset', () => {
+  for (const b of m.bots.listBots()) m.bots.deleteBot(b.id, 'now')
+  select(['AAAUSDT', 'BBBUSDT'])
   expect(m.bots.neededSymbols()).toEqual([])
-  const a = m.bots.createBot({ name: 'a', assets: ['AAAUSDT', 'BBBUSDT'], capital: 500 })
+  const a = m.bots.createBot({ name: 'a', capital: 500 })
   expect(m.bots.neededSymbols()).toEqual(['AAAUSDT', 'BBBUSDT'])
-  const b = m.bots.createBot({ name: 'b', assets: ['BBBUSDT', 'CCCUSDT'], capital: 500, active: false })
-  expect(m.bots.neededSymbols()).toEqual(['AAAUSDT', 'BBBUSDT']) // inactive bot -> CCC not pulled
+  const b = m.bots.createBot({ name: 'b', capital: 500, active: false })
+  b.assets = ['BBBUSDT', 'CCCUSDT']; m.bots.saveBot(b) // an inactive bot never contributes
+  expect(m.bots.neededSymbols()).toEqual(['AAAUSDT', 'BBBUSDT'])
   // bot a enters AAA: BBB is no longer pulled for it (nobody else listens to BBB)
   const { st, last } = m.bots.loadState(a.id)
-  st.position = { symbol: 'AAAUSDT', strategy: 'A', entryTs: 1, entryFill: 100, qty: 1, notional: 100, initialStop: 97, stop: 97, hardStop: 96, highestClose: 100, highestHigh: 100, ratcheted: false, barsHeld: 1, riskUsdt: 3 }
+  st.position = position('AAAUSDT')
   m.bots.saveState(a.id, st, last)
   expect(m.bots.neededSymbols()).toEqual(['AAAUSDT'])
   // another active bot that also listens to BBB brings it back
-  const c = m.bots.createBot({ name: 'c', assets: ['BBBUSDT'], capital: 500 })
+  const c = m.bots.createBot({ name: 'c', capital: 500 })
+  c.assets = ['BBBUSDT']; m.bots.saveBot(c)
   expect(m.bots.neededSymbols()).toEqual(['AAAUSDT', 'BBBUSDT'])
   m.bots.deleteBot(c.id, 'now')
   // exit -> BBB pulled again
@@ -135,9 +296,10 @@ test('data pulling: only assets an active bot listens to; a bot in a trade needs
 })
 
 test('lifecycle: after_exit waits for the trade, delete removes every footprint', () => {
-  const bot = m.bots.createBot({ name: 'w', assets: ['ETHUSDT', 'SOLUSDT'], capital: 500 })
+  select(['ETHUSDT', 'SOLUSDT'])
+  const bot = m.bots.createBot({ name: 'w', capital: 500 })
   const { st, last } = m.bots.loadState(bot.id)
-  st.position = { symbol: 'ETHUSDT', strategy: 'A', entryTs: 1, entryFill: 100, qty: 1, notional: 100, initialStop: 97, stop: 97, hardStop: 96, highestClose: 100, highestHigh: 100, ratcheted: false, barsHeld: 1, riskUsdt: 3 }
+  st.position = position('ETHUSDT')
   m.bots.saveState(bot.id, st, last)
   expect(m.bots.deleteBot(bot.id, 'after_exit')).toBe('scheduled')
   expect(m.bots.getBot(bot.id)).not.toBeNull()
@@ -150,10 +312,11 @@ test('lifecycle: after_exit waits for the trade, delete removes every footprint'
     expect((m.db.query(`SELECT COUNT(*) n FROM ${t} WHERE ${t === 'bots' ? 'id' : 'bot_id'}=?`).get(bot.id) as any).n).toBe(0)
 })
 
-test('daily summary: built after the 20:00 bar, resets the day accumulator', async () => {
+test('daily summary: built after the last bar of the UTC day, resets the day accumulator', async () => {
   const { buildDailySummary } = await import('../src/summary')
   const { newBotState } = await import('../src/engine')
-  const bot = m.bots.createBot({ name: 'd', assets: ['DDDUSDT'], capital: 100 })
+  select(['DDDUSDT'])
+  const bot = m.bots.createBot({ name: 'd', capital: 100 })
   const cs = candles(30, 99)
   m.runner.upsertCandles('DDDUSDT', cs)
   const S = m.runner.loadSeries('DDDUSDT')
@@ -161,22 +324,26 @@ test('daily summary: built after the 20:00 bar, resets the day accumulator', asy
   const st = newBotState(100)
   st.day.lines.push('08:00 BUY X'); st.day.blocked.cooldown = 2; st.day.signals.A = 3
   const rows = new Map([['DDDUSDT', m.feat.rowAt('DDDUSDT', S, 29)]])
+  const { P } = await import('../src/params')
   const text = buildDailySummary(bot, st, rows, () => S, t, () => 1)
   expect(text).toContain('DAILY SUMMARY')
   expect(text).toContain('08:00 BUY X')
   expect(text).toContain('cooldown 2')
+  expect(text).toContain('Universe filter')
+  expect(text).toContain(`selected 1/${P.universe.maxDefault}`)
+  expect(text).toContain('full asset list on the dashboard')
   expect(text).toContain('Market (24h)')
   expect(st.day.lines.length).toBe(0)
   m.bots.deleteBot(bot.id, 'now')
 })
 
-test('blocked trades: cooldown, score filter and C quality gate are reported once, with strategy names', async () => {
+test('blocked trades: cooldown and the score filter are reported once, with strategy names', async () => {
   const { stepBot, newBotState } = await import('../src/engine')
   const { newFx } = await import('../src/types')
   const row = (symbol: string, o: any = {}) => ({
-    symbol, t: END, open: 100, high: 105, low: 99, close: 104, volume: 500, ema200: 90, atr14: 2, donchian40: 102, donchian10: 100,
-    volRatio: 1.3, cBbWidth: 0.02, cWidthThreshold: 0.03, persistenceEr: 0.2, relReturn: 0.1, atrPctPctl: 0.5, volumeUsdMedian: 1e6,
-    dataOk: true, signalA: false, signalC: false, rawC: false, ...o,
+    symbol, t: END, open: 100, high: 105, low: 99, close: 104, volume: 500, ema200: 90, atr14: 2, donchian40: 102, donchianLow40: 98,
+    volRatio: 1.3, persistenceEr: 0.2, relReturn: 0.1, atrPctPctl: 0.5, volumeUsdMedian: 1e9,
+    dataOk: true, signalA: false, ...o,
   })
   const bot: any = { id: 'bb', name: 'blk', assets: ['XUSDT'], initial_capital: 1000, cash: 1000, status: 'active', pending_action: [] }
   // 1. cooldown blocks a Donchian signal
@@ -197,12 +364,7 @@ test('blocked trades: cooldown, score filter and C quality gate are reported onc
   stepBot(bot, st, new Map([['XUSDT', row('XUSDT', { signalA: true, persistenceEr: 0.1, volRatio: 1.25 })]]), END, fx, { now: Date.now(), fresh: true })
   expect(st.pending).toBeNull()
   expect(fx.notes[0].text).toContain('score below regime minimum')
-  // 3. raw VCEB setup rejected by the locked quality gates
-  st = newBotState(1000); fx = newFx()
-  stepBot(bot, st, new Map([['XUSDT', row('XUSDT', { rawC: true, signalC: false })]]), END, fx, { now: Date.now(), fresh: true })
-  expect(fx.notes[0].text).toContain('VCEB (C)')
-  expect(fx.notes[0].text).toContain('C quality gate')
-  // 4. a strong signal queues an entry and names the strategy
+  // 3. a strong signal queues an entry and names the strategy
   st = newBotState(1000); fx = newFx()
   stepBot(bot, st, new Map([['XUSDT', row('XUSDT', { signalA: true, persistenceEr: 1, volRatio: 3, close: 106 })]]), END, fx, { now: Date.now(), fresh: true })
   expect(st.pending?.strategy).toBe('A')

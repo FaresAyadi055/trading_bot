@@ -1,9 +1,11 @@
 import { db, tx, setMeta } from './db'
-import { BAR_GRACE_MS, BAR_MS, WINDOW, isDayEndBar, lastClosedBar } from './time'
+import { BAR_GRACE_MS, BAR_LABEL, BAR_MS, LIVE_BAR_MAX_AGE_MS, WINDOW, barIndex, isDayEndBar, lastClosedBar } from './time'
 import { buildSeries, latestMarket, rowAt, type Row, type Series } from './features'
-import { stepBot } from './engine'
+import { newDay, stepBot } from './engine'
+import { rt } from './runtime'
 import { applyPending, gcMarketData, getBot, listBots, loadState, neededSymbols, saveBot, saveState, trackSet, writeFx } from './bots'
 import { buildDailySummary } from './summary'
+import { P } from './params'
 import { newFx, type Candle } from './types'
 
 export function upsertCandles(symbol: string, cs: Candle[]) {
@@ -49,13 +51,15 @@ function firstAfter(S: Series, after: number): number {
 }
 
 /**
- * Replay every unprocessed closed bar of one bot, in order. Each bar is evaluated only on the symbols the bot
+ * Evaluate the unprocessed closed bars of one bot, in order. Each bar is evaluated only on the symbols the bot
  * may see (its whole universe when flat, only the held asset while in a trade), and is held back until all of
  * them have the bar (or BAR_GRACE_MS has passed since it closed, so one halted pair cannot stall a bot).
+ * Bars older than LIVE_BAR_MAX_AGE_MS are NEVER evaluated (no catch-up replay): skipStaleBars() drops them first.
  */
 export function processBot(botId: string, getSeries: SeriesGetter, now = Date.now()) {
   const bot = getBot(botId)
   if (!bot || bot.status !== 'active') return
+  skipStaleBars(botId, now)
   let { st, last } = loadState(botId)
   for (let guard = 0; guard < 5000; guard++) {
     const track = trackSet(bot, st)
@@ -74,7 +78,7 @@ export function processBot(botId: string, getSeries: SeriesGetter, now = Date.no
     for (const sym of track) { const S = getSeries(sym); const i = S?.idx.get(next); if (S && i !== undefined) rows.set(sym, rowAt(sym, S, i)) }
     const fx = newFx()
     const fresh = next >= lastClosedBar(now) - BAR_MS // replayed history never raises alerts, only trades are reported
-    stepBot(bot, st, rows, next, fx, { now, fresh })
+    stepBot(bot, st, rows, next, fx, { now, fresh, live: rt.live })
     if (isDayEndBar(next)) {
       const text = buildDailySummary(bot, st, rows, getSeries, next, lastClose)
       if (fresh) fx.notes.push({ kind: 'daily', text })
@@ -87,17 +91,41 @@ export function processBot(botId: string, getSeries: SeriesGetter, now = Date.no
   applyPending(botId, now)
 }
 
+/**
+ * Interrupt handling (replaces the old catch-up replay). Closed bars that are older than LIVE_BAR_MAX_AGE_MS can no
+ * longer be traded at their real open, so they are not evaluated: the bot's cursor jumps over them and only the
+ * bookkeeping that depends on elapsed time is advanced (bars held, cooldown). Returns how many bars were skipped.
+ */
+export function skipStaleBars(botId: string, now = Date.now()): number {
+  const bot = getBot(botId)
+  if (!bot || bot.status !== 'active') return 0
+  const { st, last } = loadState(botId)
+  if (last == null) return 0
+  const latest = lastClosedBar(now)
+  const newestStale = now - (latest + BAR_MS) > LIVE_BAR_MAX_AGE_MS ? latest : latest - BAR_MS // the newest closed bar is still live while it is young
+  if (newestStale <= last) return 0
+  const n = Math.round((newestStale - last) / BAR_MS)
+  if (st.position) st.position.barsHeld += n // the time cap keeps counting while the bot was blind
+  st.cooldown = Math.max(0, st.cooldown - n)
+  st.counters.skipped_bars = (st.counters.skipped_bars ?? 0) + n
+  st.day = newDay(barIndex(newestStale) + 1)
+  const fx = newFx()
+  fx.events.push({ ts: now, kind: 'bars_skipped', symbol: st.position?.symbol ?? null, detail: `${n} closed ${BAR_LABEL} bar(s) up to ${new Date(newestStale).toISOString()} were not evaluated (interruption, no replay)` })
+  tx(() => { saveState(botId, st, newestStale); writeFx(botId, fx) })
+  return n
+}
+
 /** Minimum-capital kill switch: deactivates the bot when post-exit capital can no longer open a trade. */
 export function killCheck(botId: string) {
   const bot = getBot(botId)
   if (!bot || bot.status !== 'active') return
   const { st } = loadState(botId)
-  if (st.position || st.pending || bot.cash >= 10) return // P.minNotional
+  if (st.position || st.pending || bot.cash >= P.minNotional) return
   tx(() => {
     db.query("UPDATE bots SET status='inactive', pending_action=NULL, updated_at=? WHERE id=?").run(Date.now(), bot.id)
     const fx = newFx()
-    fx.events.push({ ts: Date.now(), kind: 'auto_stopped', symbol: null, detail: `capital ${bot.cash.toFixed(2)} USDT < 10 USDT minimum -> deactivated` })
-    fx.notes.push({ kind: 'lifecycle', text: `🛑 BOT AUTO-STOPPED | bot ${bot.id} (${bot.name})\nCash ${bot.cash.toFixed(2)} USDT is below the 10 USDT minimum order size.` })
+    fx.events.push({ ts: Date.now(), kind: 'auto_stopped', symbol: null, detail: `capital ${bot.cash.toFixed(2)} USDT < ${P.minNotional} USDT minimum -> deactivated` })
+    fx.notes.push({ kind: 'lifecycle', text: `🛑 BOT AUTO-STOPPED | bot ${bot.id} (${bot.name})\nCash ${bot.cash.toFixed(2)} USDT is below the ${P.minNotional} USDT minimum order size.` })
     writeFx(bot.id, fx)
   })
   console.log(`[runner] bot ${bot.id} auto-stopped: capital ${bot.cash.toFixed(2)} below minimum`)
@@ -108,6 +136,7 @@ export function processAll(now = Date.now()) {
   const getSeries = seriesCache(now)
   for (const b of listBots()) {
     if (b.status !== 'active') continue
+    skipStaleBars(b.id, now)
     // cheap pre-check: skip the (CPU heavy) feature build when no tracked symbol has a bar this bot has not seen
     const { st, last } = loadState(b.id)
     const fresh = trackSet(b, st).some((s) => (newestCandle(s) ?? -Infinity) > (last ?? -Infinity))

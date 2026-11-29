@@ -1,9 +1,33 @@
--- LOCKED DATABASE SCHEMA (version 2) -- bun:sqlite
+-- LOCKED DATABASE SCHEMA (version 11) -- bun:sqlite
 -- Applied idempotently at startup (src/schema.ts). Do not change without a migration (src/migrate.ts).
 -- v1 -> v2 (strategy rewrite: Donchian + VCEB spec, any Binance USDT asset):
 --   + bot_state       one account/position/regime state row per bot (replaces bot_asset_state)
 --   + notifications   Telegram outbox (replaces transactions.notified)
 --   - bot_asset_state, transactions.notified, idx_tx_unnotified   (dropped by the migration)
+-- v2 -> v3 (live version):
+--   + transactions.order_ref   exchange order reference (spot orderId) of real fills
+-- v3 -> v4 (Donchian-only + dynamic universe):
+--   + universe        the selected dynamic universe and every evaluated candidate's metrics
+-- v4 -> v5 (paper trading):
+--   + paper_account   fake balances of MODE=test (never populated in a live database)
+--   + paper_orders    simulated resting stop orders of MODE=test (never populated in a live database)
+-- v5 -> v6 (all-in override):
+--   + bots.all_in     size each entry with the whole cash balance (same ATR stop/trail as a normal bot)
+-- v6 -> v7 (all-in take-profit):
+--   + bots.tp_pct     optional take-profit threshold (% of the entry capital); NULL/0 = disabled
+-- v7 -> v8 (optional stop-to-breakeven):
+--   + bots.breakeven  1 = once maxUnrealizedR reaches 0.5R, floor both stops at net breakeven + 0.15 ATR
+-- v8 -> v9 (all-in only):
+--   - bots.all_in     every bot commits its whole cash allocation; the capital allocation is the risk budget
+-- v9 -> v10 (universe filter v2):
+--   ~ universe_max_assets default 50 -> 60; the filter adds a 30-day median daily volume floor and runs twice a day
+-- v10 -> v11 (timeframe 4h -> 1h):
+--   ~ candles / symbol_features are cleared (4h data), bar indices in bot_state are multiplied by 4, the universe is rescanned
+--   meta keys used: worker_last_cycle, last_processed_at, worker_error, schema_version,
+--   universe_max_assets, universe_updated_at, universe_updated_bar, universe_slot, universe_total_symbols,
+--   universe_eligible_symbols, universe_progress, universe_error.
+-- The real account balance is never stored: the capital ledger (src/capital.ts) reads it from the exchange on demand.
+-- The paper tables are the exception: in MODE=test they hold the simulated account of the `data-test/` database copy.
 -- Constant-size tables: candles (rolling window per symbol), symbol_features (1 row / symbol), meta.
 -- Scaling tables: bots, bot_state (1 row / bot), transactions, events (capped per bot).
 -- Every bot-owned table references bots(id) ON DELETE CASCADE, so deleting a bot removes its footprint.
@@ -18,7 +42,7 @@ CREATE TABLE IF NOT EXISTS meta (
 -- Only symbols that at least one active bot may trade are ever fetched; a symbol nobody references is purged.
 CREATE TABLE IF NOT EXISTS candles (
   symbol    TEXT    NOT NULL,           -- any Binance spot USDT pair, e.g. BTCUSDT, PEPEUSDT
-  open_time INTEGER NOT NULL,           -- ms epoch, UTC 4h grid
+  open_time INTEGER NOT NULL,           -- ms epoch, UTC 1h grid
   open      REAL    NOT NULL,
   high      REAL    NOT NULL,
   low       REAL    NOT NULL,
@@ -39,9 +63,11 @@ CREATE TABLE IF NOT EXISTS symbol_features (
 CREATE TABLE IF NOT EXISTS bots (
   id              TEXT PRIMARY KEY,
   name            TEXT    NOT NULL,
-  assets          TEXT    NOT NULL,     -- JSON array of symbols, e.g. ["BTCUSDT","PEPEUSDT"] (the bot's universe)
+  assets          TEXT    NOT NULL,     -- JSON array of symbols: the dynamic universe snapshot (plus a held symbol)
   initial_capital REAL    NOT NULL,     -- USDT capital base (changed by capital updates)
   cash            REAL    NOT NULL,     -- free USDT
+  tp_pct          REAL,                       -- optional take-profit threshold in % of entry capital (NULL/0 = off)
+  breakeven       INTEGER NOT NULL DEFAULT 0, -- 1 = floor both stops at net breakeven after 0.5R of unrealized profit
   status          TEXT    NOT NULL CHECK (status IN ('active','inactive')),
   pending_action  TEXT,                 -- JSON array of actions waiting for the trade to exit
   created_at      INTEGER NOT NULL,
@@ -64,7 +90,7 @@ CREATE TABLE IF NOT EXISTS transactions (
   bar_time    INTEGER,
   symbol      TEXT,
   action      TEXT    NOT NULL CHECK (action IN ('BUY','SELL','CAPITAL')),
-  strategy    TEXT,                     -- 'A' (Donchian) | 'C' (VCEB)
+  strategy    TEXT,                     -- 'A' (Donchian)
   price       REAL,
   qty         REAL,
   notional    REAL,
@@ -73,7 +99,8 @@ CREATE TABLE IF NOT EXISTS transactions (
   pnl_pct     REAL,                     -- net % on cost basis, SELL only
   r_multiple  REAL,                     -- SELL only
   exit_reason TEXT,                     -- STOP|HARD_STOP|KILL|TIME|TRAIL|MANUAL
-  cash_after  REAL    NOT NULL
+  cash_after  REAL    NOT NULL,
+  order_ref   TEXT                      -- exchange order id of the real fill (NULL for simulated fills)
 );
 CREATE INDEX IF NOT EXISTS idx_tx_bot ON transactions (bot_id, id);
 
@@ -95,9 +122,40 @@ CREATE TABLE IF NOT EXISTS notifications (
   id       INTEGER PRIMARY KEY AUTOINCREMENT,
   ts       INTEGER NOT NULL,
   bot_id   TEXT,                        -- informational only (no FK: a delivered-later SELL may outlive its bot)
-  kind     TEXT    NOT NULL,            -- buy|sell|entry_queued|exit_queued|tighten|blocked|daily|lifecycle
+  kind     TEXT    NOT NULL,            -- buy|sell|entry_queued|exit_queued|tighten|blocked|daily|lifecycle|api_error
   strategy TEXT,                        -- 'A' | 'C' | NULL
   text     TEXT    NOT NULL
 );
 
-INSERT OR IGNORE INTO meta (key, value) VALUES ('schema_version', '2');
+-- Dynamic universe: every evaluated candidate (selected=1 for the trading list). Metrics is the JSON
+-- snapshot from src/universe.ts (quoteVolume24h, medianDailyUsd, bars, contiguous, historyOk, lastBar).
+CREATE TABLE IF NOT EXISTS universe (
+  symbol     TEXT PRIMARY KEY,
+  selected   INTEGER NOT NULL,          -- 1 = in the trading universe
+  rank       INTEGER,                   -- 24h quote-volume rank among history-ok candidates
+  metrics    TEXT    NOT NULL,          -- JSON UniverseCandidate
+  reason     TEXT    NOT NULL DEFAULT '',-- why it was rejected / removed ('' when selected)
+  updated_at INTEGER NOT NULL,
+  added_at   INTEGER                    -- when it entered the selected list (dashboard)
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS idx_universe_selected ON universe (selected, rank);
+
+-- Paper-trading account (MODE=test only). The live database never reads or writes these rows; the paper copy
+-- starts from the live books and adds fake USDT through the dashboard ("Add test capital").
+CREATE TABLE IF NOT EXISTS paper_account (
+  asset  TEXT PRIMARY KEY,               -- USDT + every base asset held by a copied open position
+  free   REAL NOT NULL DEFAULT 0,
+  locked REAL NOT NULL DEFAULT 0
+) WITHOUT ROWID;
+
+-- Simulated resting stop orders (MODE=test only). Status mirrors Binance: NEW|FILLED|CANCELED.
+CREATE TABLE IF NOT EXISTS paper_orders (
+  order_ref  TEXT PRIMARY KEY,
+  symbol     TEXT    NOT NULL,
+  qty        REAL    NOT NULL,
+  stop_price REAL    NOT NULL,
+  status     TEXT    NOT NULL,
+  created_at INTEGER NOT NULL
+) WITHOUT ROWID;
+
+INSERT OR IGNORE INTO meta (key, value) VALUES ('schema_version', '11');

@@ -1,27 +1,48 @@
-// Daily summary (sent after every 6th 4h candle = at the UTC day boundary): actions taken that day,
+// Daily summary (sent after the last bar of the UTC day, every BARS_PER_DAY bars): actions taken that day,
 // bot status and generic market stats for the assets the bot can see.
-import { BAR_MS } from './time'
+import { BARS_PER_DAY, BAR_MS, HOUR_MS } from './time'
 import type { Row, Series } from './features'
 import * as M from './messages'
 import { P, STATE_NAME } from './params'
 import { newDay } from './engine'
 import { barIndex } from './time'
 import { effectiveMinScore } from './strategy'
+import { universeFunnel, universeRows } from './universe_store'
 import type { BotRow, BotState } from './types'
 
 interface Stat { symbol: string; chg: number; range: number; quoteVol: number; above: boolean | null }
 
-/** 24h stats (the 6 bars ending at t) for one symbol; null if the day is not fully covered by contiguous candles. */
+/** 24h stats (the BARS_PER_DAY bars ending at t) for one symbol; null if the day is not fully covered by contiguous candles. */
 function dayStat(symbol: string, S: Series, t: number): Stat | null {
   const i = S.idx.get(t)
-  if (i === undefined || i < 5 || S.t[i - 5] !== t - 5 * BAR_MS) return null
+  const n = BARS_PER_DAY - 1
+  if (i === undefined || i < n || S.t[i - n] !== t - n * BAR_MS) return null
   let hi = -Infinity, lo = Infinity, qv = 0
-  for (let j = i - 5; j <= i; j++) { hi = Math.max(hi, S.h[j]!); lo = Math.min(lo, S.l[j]!); qv += S.v[j]! * S.c[j]! }
-  const o = S.o[i - 5]!
+  for (let j = i - n; j <= i; j++) { hi = Math.max(hi, S.h[j]!); lo = Math.min(lo, S.l[j]!); qv += S.v[j]! * S.c[j]! }
+  const o = S.o[i - n]!
   return { symbol, chg: (S.c[i]! / o - 1) * 100, range: ((hi - lo) / o) * 100, quoteVol: qv, above: Number.isFinite(S.ema200[i]!) ? S.c[i]! > S.ema200[i]! : null }
 }
 
 const compactUsd = (n: number) => (n >= 1e9 ? `${(n / 1e9).toFixed(2)}B` : n >= 1e6 ? `${(n / 1e6).toFixed(1)}M` : n >= 1e3 ? `${(n / 1e3).toFixed(0)}K` : n.toFixed(0))
+const count = (n: number) => n.toLocaleString('en-US')
+
+/** Global universe filter funnel; the full asset list lives on the dashboard. */
+function universeSummary(): string {
+  const uf = universeFunnel()
+  if (!uf.updatedAt || !uf.selected) return '• no completed universe scan yet'
+  const rows = universeRows(true)
+  const vol = rows.reduce((a, r) => a + (r.quoteVolume24h || 0), 0)
+  const top = rows.slice(0, 3).map((r) => r.symbol.replace(/USDT$/, '')).join(', ')
+  const funnel = uf.total > 0
+    ? `${count(uf.total)} symbols → ${count(uf.eligible)} eligible → ${count(uf.volumeOk)} ≥ $${compactUsd(P.universe.volume24hMinUsd)}/24h & $${compactUsd(P.universe.medianDailyMinUsd)}/day median → ${count(uf.historyOk)} ≥ ${P.universe.historyBars} bars`
+    : `${count(uf.volumeOk)} liquidity candidates → ${count(uf.historyOk)} ≥ ${P.universe.historyBars} bars`
+  const at = new Date(uf.updatedAt).toISOString().slice(0, 16).replace('T', ' ')
+  return [
+    `• funnel: ${funnel}`,
+    `• selected ${uf.selected}/${uf.maxAssets} · 24h volume ${compactUsd(vol)} USDT${top ? ` · top ${top}` : ''}`,
+    `• last scan ${at} UTC · full asset list on the dashboard`,
+  ].join('\n')
+}
 
 export function buildDailySummary(bot: BotRow, st: BotState, rows: Map<string, Row>, getSeries: (s: string) => Series | null, t: number, lastPx: (s: string) => number | null): string {
   const day = new Date(t).toISOString().slice(0, 10)
@@ -34,8 +55,8 @@ export function buildDailySummary(bot: BotRow, st: BotState, rows: Map<string, R
   if (st.pauseUntil != null) flags.push(`drawdown pause (${Math.max(0, st.pauseUntil - bar)} bars left)`)
   if (st.cooldown > 0) flags.push(`cooldown ${st.cooldown} bars`)
   if (st.frozenUntil.A > bar) flags.push('Donchian frozen')
-  if (st.frozenUntil.C > bar) flags.push('VCEB frozen')
   const weekR = st.closedR.filter((x) => x.bar > bar - P.lossWindowBars).reduce((a, x) => a + x.r, 0)
+  const lossWindowLabel = `${Number((P.lossWindowBars * BAR_MS / HOUR_MS).toFixed(1))}h` // rolling-loss window, in wall-clock hours
   const position = pos
     ? `holding ${pos.symbol} · ${M.strat(pos.strategy)} · ${M.fmt(pos.qty, 6)} @ ${M.px(pos.entryFill)} · ${M.sgn(((holdPx! - pos.entryFill) / pos.entryFill) * 100)}% · stop ${M.px(pos.stop)}`
     : st.pending ? `${st.pending.kind} order queued for ${st.pending.symbol} (${M.strat(st.pending.strategy)})` : 'flat (scanning)'
@@ -71,13 +92,16 @@ export function buildDailySummary(bot: BotRow, st: BotState, rows: Map<string, R
     '',
     `Status: ${bot.status} · ${position}`,
     `Equity ${M.fmt(equity)} USDT · P/L ${M.sgn(pnl)} (${M.sgn((pnl / bot.initial_capital) * 100)}%) · cash ${M.fmt(bot.cash)}`,
-    `Regime ${STATE_NAME[st.regime.state]} (min score ${M.fmt(effectiveMinScore(st.regime.state, bot.assets.length))}, risk x${M.fmt(P.regime.table[st.regime.state]!.riskMult)}) · 7-day R ${M.sgn(weekR)}`,
+    `Regime ${STATE_NAME[st.regime.state]} (min score ${M.fmt(effectiveMinScore(st.regime.state, bot.assets.length))}) · ${lossWindowLabel} R ${M.sgn(weekR)}`,
     flags.length ? `Protections: ${flags.join(', ')}` : 'Protections: none active',
     bot.pending_action.length ? `Scheduled: ${bot.pending_action.map((a) => a.type.replace('_', ' ')).join(', ')} after exit` : '',
     '',
     `Today: ${d.trades} closed trade(s), ${M.sgn(d.pnl)} USDT`,
     actions,
-    `Signals A/C: ${d.signals.A}/${d.signals.C} · blocked: ${blocked}`,
+    `Signals A: ${d.signals.A} · blocked: ${blocked}`,
+    '',
+    'Universe filter',
+    universeSummary(),
     '',
     'Market (24h)',
     market,

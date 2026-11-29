@@ -1,74 +1,220 @@
-# Lightweight Binance spot trading bot (live simulation)
+# Lightweight Binance spot trading bot (live version)
 
-Live paper-trading of the **Donchian + VCEB** strategy ([`bot/BOT_SPEC.md`](bot/BOT_SPEC.md)) on 4-hour Binance spot
-candles. REST only (no websocket), state / persistence / transaction logs in `bun:sqlite`, Hono API + a client-side
-rendered dashboard.
+Trades a single **Donchian-40 / EMA200** breakout strategy ([`bot/BOT_SPEC.md`](bot/BOT_SPEC.md)) on 1-hour Binance
+spot candles with **real orders and a resting stop-loss on the exchange**. REST only (no websocket), state /
+persistence / transaction logs in `bun:sqlite`, Hono API + a client-side rendered dashboard. Designed to run on a
+Raspberry Pi Zero 2W (about 35 MB RSS).
+
+| `MODE` | Execution | Funds |
+|---|---|---|
+| `live` | Binance **spot** (`/api/v3/*`) on `api.binance.com` | **real** |
+| `test` | **paper trading**: real mainnet prices, simulated fills, fake USDT | none |
 
 ```sh
 bun install
-cp .env.example .env        # set ACCESS_TOKEN (and optionally Telegram)
+cp .env.example .env        # set ACCESS_TOKEN and MODE; live also needs BINANCE_API_KEY/SECRET (Telegram optional)
 bun run dev                 # http://localhost:3000/bot
-bun test                    # unit + lifecycle + migration tests
-bun run smoke               # end-to-end against a mock Binance
-bun run parity              # engine vs the spec's Python reference (needs python3 + pandas + numpy)
+bun test                    # unit + lifecycle + capital + live-execution + paper + security tests (mock exchange)
+bun run smoke               # end-to-end: app + worker against a mock Binance and a mock account
 ```
 
-## What it does
-- **Any Binance spot USDT pair.** The dashboard has a searchable dropdown (fed straight from the Binance API, most
-  liquid first). The server verifies a pair is a `TRADING` spot `…USDT` symbol before a bot may use it.
-- **Two strategies, evaluated on every asset of a bot, one position slot per bot**
-  - **A — Donchian** (40-bar channel breakout, trend + volume filter, close-based 3 ATR trail), primary.
-  - **C — VCEB** (10-bar breakout out of a Bollinger squeeze, quality-gated, 1.5x volume, resting trail), secondary.
-  - Per asset the higher-scoring eligible strategy is the candidate; the best candidate across the bot's assets takes
-    the slot. A BTC-trend + breadth regime (BULL / NEUTRAL / BEAR) sets the minimum score and risk multiplier.
-  - No decision tree and no runtime schema library (Zod is removed): the rules are plain TypeScript
-    (`src/features.ts`, `src/strategy.ts`, `src/engine.ts`, constants in `src/params.ts`) and are parity-tested
-    trade-for-trade against the spec's reference implementation.
-- **Bot instances** with their own USDT portfolio, state and transaction log. Activate / deactivate, edit assets, change
-  capital, delete: each either immediately or **after the current trade exits**. Download all bot data as JSON.
-- **Data is pulled only when needed.** An asset is fetched from Binance only if at least one *active* bot listens to it.
-  While a bot is in a trade (or has an order pending) it needs only the asset it is trading, so the other assets of that
-  bot stop being pulled until it exits (unless another bot still listens to them). Stored candles of assets no active bot
-  references are purged.
+> **Start with `MODE=test`.** It needs no Binance keys: it reads real mainnet prices but keeps the books in a
+> separate `data-test/trading.sqlite` copy, so nothing it does can reach the real account. Switching to `MODE=live`
+> spends real money.
+
+## Paper trading (`MODE=test`)
+- **No API keys.** The exchange is a local simulator (`PaperExchange` in `src/exchange.ts`): fills happen at the real
+  public ticker price with 10 bps slippage and 0.1% fee per side, and resting stops are simulated too.
+- **Its own database.** On first boot the live database (`DB_PATH`, or `TEST_DB_SOURCE`) is copied with `VACUUM INTO`
+  to `data-test/trading.sqlite` (`TEST_DB_PATH`); the app then only ever opens the copy. Delete the folder or set
+  `TEST_DB_RESET=1` to start over from the current live books. `DB_PATH` is never used as the working database in
+  test mode, so a paper run cannot touch the live account.
+- **Fake capital.** A new paper account starts with `PAPER_START_USDT` (default 10,000), or enough to back the copied
+  bots. Use **“+ add test capital”** in the dashboard capital panel (or `POST /api/paper/capital`) to credit more.
+- The worker still fetches real mainnet candles/universe, so the strategy is evaluated on live data.
+
+## Live version: what is different
+- **Spot API key.** Create the key with *Reading* + *Spot trading*, **no withdrawals**, and whitelist the server IP.
+- **Real fills are booked.** The engine only *decides*; `src/live.ts` places the order right after each 1h bar closes
+  and books the actual fill (price, quantity, fee, exchange order id → `transactions.order_ref`). Nothing is simulated
+  on the live path.
+- **The stop-loss rests on Binance.** Right after a BUY the bot places a `STOP_LOSS` sell order (falling back to
+  `STOP_LOSS_LIMIT` when the symbol rejects it) at `max(hardStop, trailStop − 0.75 ATR)`. It is cancelled and
+  re-placed whenever the trail ratchets. A price monitor (`STOP_POLL_SECONDS`) reconciles the order — it books an
+  exchange fill, recreates a missing stop, and keeps a market-sell backstop if the order could not be placed.
+- **Capital ledger** (`src/capital.ts`, `GET /api/capital`, dashboard panel). The bots are sub-allocations of the real
+  account: `unallocated = free USDT − Σ bot cash`, `allocated = Σ (bot cash + open position cost)`,
+  `actual capital = free USDT + open position cost`. Creating a bot, raising its capital or activating it is refused
+  (**409 `over_allocation` / `capital_shortfall`**) when it does not fit; the check runs on a fresh balance and the
+  insert is synchronous, so two concurrent requests cannot both claim the same USDT. If the balance cannot be read the
+  request fails closed (503). Before every buy the real balances are compared with the books again.
+- **No playback after an interruption.** There is no periodic connectivity probe. If 1h bars close while the process
+  was down or offline, `skipStaleBars` drops them: those bars are **skipped, never replayed**, and time-based state
+  (bars held, cooldown) still advances. Telegram messages are sent only when a real Binance request fails (candles,
+  universe scan, balances, prices) or an order is rejected — never for connectivity or heartbeats.
+- **Safe order handling.** Buys are never retried (a missed trade is cheap, a double buy is not); a live buy is
+  sent as a limit-IOC order capped at `MAX_ENTRY_SLIPPAGE_PCT` above the reference price, so an adverse fill above the
+  guard cannot happen. Sells are retried with back-off until they go through; if a sell fails after its resting stop
+  was cancelled, protection is re-placed immediately. Every order carries a client order id so an ambiguous failure is
+  resolved before retrying.
+
+## Strategy and dynamic universe
+- **One strategy: Donchian-40 / EMA200, 1h long-only.** Entry on a 40-bar breakout above the prior 40 highs, close
+  above EMA200 (`min_periods=400`), volume between 1.5× and 5× its 20-bar average, and no entry more than 2 ATR above
+  the channel. Initial stop 3 ATR, hard stop 3.5 ATR (resting), trail 3 ATR, stagnation exit at bar 36 if the trade
+  never reached +1R, time stop at 180 bars. Every entry commits the bot's whole cash allocation (the allocation is the
+  risk budget); the worst-case stop distance (hard stop + 5× stop slippage) defines the loss the position can take.
+- **No manual asset selection.** A dynamic universe filter (`src/universe.ts`) is rebuilt twice a day, at **00:00 and
+  11:45 UTC**, using three layers: (1) eligibility from `exchangeInfo` plus Binance's public product metadata (TRADING,
+  USDT quote, spot, no `Monitoring`- or `bStocks`-tagged, stable, leveraged or wrapped assets; `Seed` listings are
+  allowed), (2) 24h quote volume ≥ $2M over closed 1h bars **and** a 30-day median daily dollar volume ≥ $1.5M,
+  (3) at least 450 contiguous 1h bars. Survivors are ranked by 24h volume and
+  capped at the configured maximum (default 60). The maximum number of assets is stored in the database and editable from the
+  API/dashboard.
+- **Bot instances** follow the global universe. They have their own USDT portfolio (a slice of the account, see the
+  capital ledger), state and transaction log. Activate / deactivate, change capital, delete: each either immediately
+  or **after the current trade exits**. Download all bot data as JSON. A held symbol stays in the bot's list until the
+  trade exits even if it drops out of the universe.
+- **REST budget.** The worker is the only process that fetches candles / universe data (the paper exchange also reads
+  the public ticker). It spaces requests, keeps a conservative
+  weight limiter (≤1200/min vs Binance's 6000), honours 429/418 `Retry-After`, uses one `exchangeInfo` /
+  `ticker/24hr` call for the whole market, and requests a single 722-bar 1h kline call per candidate (450 bars of history plus the 30 complete days of the median;
+  the same candles give the exact 24h volume) for candidates that already passed the $1M/24h ticker pre-filter.
+- **Data is pulled only when needed.** An asset is fetched only if at least one *active* bot follows it. While a bot is
+  in a trade it needs only the asset it is trading. Stored candles of assets nobody references are purged.
 - **State always lives in SQLite**: positions, pending orders, regime, cooldown, drawdown pause, degradation, rolling R,
-  the daily accumulator and the last processed bar are committed atomically per bar, so a crash or restart resumes
-  exactly where it stopped. Missed bars are replayed on restart. Schema upgrades run automatically (`src/migrate.ts`).
-- **Telegram notifications** (set `TELEGRAM_BOT_TOKEN` / `TELEGRAM_CHAT_ID`), each naming the bot and the strategy used
-  (*Donchian (A)* or *VCEB (C)*):
-  - every bot action: entry signal queued, **BUY**, exit signal queued, **SELL** (P/L, R, reason), kill-switch stop
-    tightening, bot started / activated / deactivated / auto-stopped;
-  - **trades blocked by a filter** — one message per bar listing each blocked signal and why (C quality gate, score below
-    the regime minimum, strategy degraded, stop-band / cost gates, slot taken by a better candidate, cooldown, drawdown
-    pause, rolling-loss cap, minimum notional). The same blocked signal is alerted at most once per 24h;
-  - a **daily summary** after every 6th candle (the 20:00 UTC bar, i.e. at 00:00 UTC): actions of the day, bot status
-    (position, equity, P/L, regime, protections) and generic 24h market stats of the assets the bot can see.
-  Messages are queued in SQLite (outbox) and retried, so outages never lose them.
+  the daily accumulator and the last processed bar are committed atomically per bar. Schema upgrades run automatically
+  (`src/migrate.ts`).
+- **Telegram notifications** (set `TELEGRAM_BOT_TOKEN` / `TELEGRAM_CHAT_ID`), each naming the bot and the strategy:
+  entry signal queued, **BUY**, exit signal queued, **SELL** (P/L, R, reason), stop placed/tightened, bot lifecycle,
+  failed orders with the Binance API error reason, failed functional API requests (candles, universe, balances,
+  prices), blocked signals (at most once per 24h per symbol/reason), and a daily summary every 24th candle (including
+  the universe filter funnel; the full asset list is on the dashboard). Messages are queued in SQLite (outbox) and
+  retried.
 
 ## Dashboard
-`/bot` (alias `/bot/dashboard`): sign in with the access token, create bots from the asset picker, see equity / P/L,
-position and strategy, regime and protections, analytics and the transaction log. Live prices and the asset list are
-requested by the browser directly from Binance, never through the Hono server.
+`/bot` (alias `/bot/dashboard`): sign in with the access token (exchanged for an HttpOnly session cookie). A **LIVE**
+(red) / **TEST** (amber, paper trading) badge shows the mode. The **universe panel** shows the selected assets, the
+candidate count, the last refresh and the configurable maximum (with a manual refresh button). The **capital panel**
+shows actual capital, allocated, unallocated, USDT free / locked, drift warnings and each bot's share; in test mode it
+also has **+ add test capital** to credit fake USDT. Per bot: equity / P/L, position and strategy, regime and
+protections, analytics and the transaction log.
+
+**Capital allocation is the risk.** Every bot commits its entire cash balance on each entry — there is no separate
+risk-percentage budget or position cap. The capital allocated to a bot is therefore what is at stake: the 3.5 ATR hard
+stop (with the 5× stop-slippage stress) determines the actual worst-case loss of the trade. Only allocate capital that
+is meant to be fully exposed. The schema v9 upgrade removes the old per-bot override flag; existing bots keep their
+capital but switch to whole-cash entries.
+
+**Take-profit** (optional): a PnL threshold as a percentage of the entry capital. The dashboard shows a slider; the
+equity readout above it is the base capital (current cash while flat, the entry capital while in a trade) plus the
+selected PnL. The bot exits at market as soon as the position reaches that net target (the threshold is grossed up for
+the exit fee and slippage). Set it to 0 to disable. The threshold is checked intrabar by the 15s price monitor and again
+on every closed bar; editing it also applies to an open trade.
+
+**Stop-to-breakeven** (optional): when enabled, once the trade has seen **+0.5R** of unrealized profit the bot floors
+both the close-based trail and the resting exchange stop at **net breakeven + 0.15 ATR** (net breakeven is the exit
+price that returns the entry cost basis after the exit fee and slippage). Until the trail climbs above that floor the
+exchange stop sits exactly at breakeven; after that the normal `trail − 0.75 ATR` rule takes over and the stop trails
+up. The dashboard exposes a checkbox next to the take-profit control; existing bots keep it disabled after the schema v8
+migration, and editing it applies to an open trade too. Because the floor is persisted in the existing
+`stop`/`restingStop` fields, the live executor replaces the exchange stop automatically.
+
+## Security
+- Plaintext API traffic from public addresses is refused (`FORCE_HTTPS`) and page requests redirect to HTTPS.
+  Loopback and private LAN addresses (for example `http://raspberrypi.local:3000`) are exempt. Forwarded headers are
+  trusted only from the local tunnel/proxy, so a LAN client cannot spoof `CF-Connecting-IP`.
+- The access token is exchanged for a signed, HttpOnly, Secure, SameSite=Strict session cookie; scripts can keep using
+  `Authorization: Bearer <token>`. The cookie is persistent (`Max-Age` + `Expires`, 30 days by default), so closing the
+  tab or the browser does not ask for the token again. Writes from the dashboard also work behind a TLS-terminating
+  proxy/tunnel (the Origin check uses the browser-visible host/scheme, not the proxy's plaintext hop).
+- Per-IP failed-auth lockout and a per-IP API request budget. Security headers (CSP, HSTS, nosniff, frame deny) are set
+  on every response.
+
+### Cloudflare Tunnel
+1. In `.env`: `TUNNEL=true`. That is the only setting needed — on boot the app starts a temporary
+   `https://<random>.trycloudflare.com` quick tunnel and sends the URL to Telegram (`TRUST_PROXY` defaults to 1
+   while the tunnel is on). Add `HOST=0.0.0.0` to also serve the dashboard on the LAN, e.g.
+   `BASE_URL=http://raspberrypi.local:3000`.
+2. Start the app (`bun run start` or `bun run dev`); the tunnel starts with it. `TUNNEL=false` disables it.
+3. The tunnel forwards to `http://127.0.0.1:3000`. A quick tunnel's URL changes on every run and has no uptime
+   guarantee. For a stable hostname: `cp deploy/cloudflared.yml.example deploy/cloudflared.yml`, fill in the tunnel
+   UUID / hostname, then set `TUNNEL_QUICK=false`.
+4. The app supervises cloudflared: if it exits, it is restarted with exponential back-off (1s → 60s). A quick tunnel
+   gets a new hostname, and Telegram receives **“Tunnel restarted — new URL”** with the new link and the dead one.
+   A named tunnel keeps its hostname, so a restart is logged but not re-sent. `/api/status` exposes
+   `tunnel: { state, url, restarts, lastExitCode }` (`state` = `starting`/`up`/`down`/`stopped`).
+5. `TUNNEL_NOTIFY=false` keeps the tunnel but skips the Telegram message. `bun run tunnel` runs the tunnel
+   standalone (without the app); do not use it while the app already runs with `TUNNEL=true`.
 
 ## Configuration (`.env`)
 | Variable | Default | |
 |---|---|---|
-| `ACCESS_TOKEN` | — | required |
+| `ACCESS_TOKEN` | — | required (dashboard / API token) |
+| `MODE` | — | **required**: `live` (spot, real funds) or `test` (paper trading) |
+| `BINANCE_API_KEY`, `BINANCE_API_SECRET` | — | **required in live mode**; spot key, no withdrawals. Ignored in test mode |
 | `PORT` | 3000 | |
-| `DB_PATH` | `data/trading.sqlite` | |
-| `BINANCE_BASE_URL` | `https://api.binance.com` | also used by the dashboard for the asset list |
-| `FETCH_DELAY_MS` | 5000 | wait after each 4h boundary before fetching |
-| `MAX_ASSETS_PER_BOT` | 50 | |
-| `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID` | — | optional |
+| `HOST` | `127.0.0.1` | bind address; `0.0.0.0` makes the dashboard reachable on the LAN |
+| `BASE_URL` | `http://<HOST>:<PORT>` | address shown in the boot log / tunnel message, e.g. `http://raspberrypi.local:3000` |
+| `DB_PATH` | `data/trading.sqlite` | live database; in test mode it is the copy source (the paper DB is always separate) |
+| `PAPER_START_USDT` | 10000 | fake USDT seeded into a new paper account (test mode) |
+| `TEST_DB_PATH` | `data-test/trading.sqlite` | paper database file (test mode) |
+| `TEST_DB_SOURCE` | `DB_PATH` or `data/trading.sqlite` | live database copied into the paper DB on first boot (test mode) |
+| `TEST_DB_RESET` | 0 | `1` = re-copy the live database and reset the paper account on boot (test mode) |
+| `BINANCE_BASE_URL` | `https://api.binance.com` | execution + account endpoint (live mode only) |
+| `BINANCE_DATA_URL` | `https://api.binance.com` | public candles / universe / paper prices (mainnet in both modes) |
+| `UNIVERSE_TAGS_URL` | Binance product metadata | `Monitoring` / `bStocks` tags for the universe filter; empty disables the tag layer |
+| `FETCH_DELAY_MS` | 5000 | wait after each 1h boundary before fetching |
+| `STOP_POLL_SECONDS` | 15 | resting-stop reconciliation + backstop period (min 5) |
+| `MAX_ENTRY_SLIPPAGE_PCT` | 1 | refuse a buy priced more than this above the reference |
+| `BALANCE_TTL_SECONDS` | 10 | balance cache for the dashboard / ledger view |
+| `TRUST_PROXY` | `1` with `TUNNEL=true`, else `0` | honour `X-Forwarded-*` / `CF-Connecting-IP` |
+| `TUNNEL` | false | `true` = start a temporary Cloudflare tunnel on boot and send its URL to Telegram |
+| `TUNNEL_QUICK` | true | `false` = use a named tunnel (`TUNNEL_CONFIG`) instead of the temporary URL |
+| `TUNNEL_NOTIFY` | true | send the tunnel's public URL to Telegram once it is up |
+| `TUNNEL_CONFIG` | `deploy/cloudflared.yml` | cloudflared ingress config file |
+| `CLOUDFLARED_BIN` | `cloudflared` | cloudflared binary name or absolute path |
+| `FORCE_HTTPS` | 1 | set `0` only on a trusted LAN |
+| `SESSION_SECRET` | access token | optional separate key for session cookies |
+| `SESSION_TTL_SECONDS` | 2592000 | dashboard session lifetime (30 days); the cookie is persistent and survives closing the browser |
+| `AUTH_RATE_LIMIT_MAX` / `AUTH_RATE_LIMIT_WINDOW_SECONDS` / `AUTH_RATE_LIMIT_BLOCK_SECONDS` | 5 / 300 / 900 | failed-login budget and lockout |
+| `API_RATE_LIMIT_MAX` / `API_RATE_LIMIT_WINDOW_SECONDS` | 240 / 60 | per-IP API budget |
+| `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID` | — | optional, but strongly recommended in live mode |
+
+The app refuses to start when `ACCESS_TOKEN` or `MODE` is missing, `MODE` is not `live|test`, or live-mode API
+credentials are absent. `MODE=test` never reads `BINANCE_API_KEY` / `BINANCE_API_SECRET`.
 
 ## Behaviour worth knowing
-- **Regime needs ≥ 4 assets including `BTCUSDT`** in the bot's universe (spec §8, §16); otherwise it stays NEUTRAL
-  (min score 0.60, risk x0.75). While a bot holds a position only the held asset is pulled, so the regime is frozen
-  (kept, not reset) until it exits.
+- **Regime needs ≥ 4 assets including `BTCUSDT`** in the bot's tracked set (spec §8); otherwise it stays NEUTRAL.
+  While a bot holds a position only the held asset is pulled, so the regime is frozen (kept, not reset) until it exits.
 - A bar is evaluated once every asset the bot tracks has it (or 10 minutes after it closed, so a halted pair cannot stall
   a bot).
-- Sizing follows the spec (0.75% risk, rejects notional < 10 USDT); the old "small account all-in" rule is gone.
-- Strategy C is deliberately rare (gated). See `bot/BOT_SPEC.md` §0 and §14 before judging it.
+- Every entry commits the bot's whole cash allocation; entries below the 10 USDT minimum notional are skipped.
+- Live fills differ from the 1h open used by the signal; P/L is booked from the real fill. Stop slippage is stress-tested
+  at 5× when computing the worst-case stop distance.
+- After downtime a position is not checked against its close-based trail for the skipped bars (no replay); the
+  resting hard stop and the 180-bar time cap still apply.
+- Deactivating / deleting a bot "now" sells the position for real first; if that sell fails the request errors and the
+  position stays managed (the sell is retried automatically).
 
 ## Documentation
-`AGENT.md` architecture, decisions and remaining tasks · `schema.sql` locked DB schema (v2) · `openapi.yml` HTTP API ·
-`bot/BOT_SPEC.md` strategy specification.
+`AGENT.md` architecture and remaining tasks · `schema.sql` locked DB schema (v9) · `openapi.yml` HTTP API ·
+`bot/BOT_SPEC.md` strategy and universe specification.
+
+## Candle timeframe (1h)
+The whole bot runs on **1h candles**. The timeframe lives in one place, `src/time.ts` (`BAR_MS`, `BAR_INTERVAL`,
+`BAR_LABEL`); everything defined "per day" (`BARS_PER_DAY` = 24, the day-end bar at 23:00 UTC, the 24h alert
+de-duplication, the 24h stats and the 30-day median) is derived from it.
+
+- **Strategy lengths are in bars, not hours.** Donchian-40, EMA200, ATR14, the 20-bar volume average, the 60-bar
+  relative return and the other indicator windows are unchanged, so on 1h they look back 4× less wall-clock time than
+  they did on 4h. The risk timers in `src/params.ts` are bar counts too: drawdown pause (42), rolling-loss window (42),
+  cooldowns (6/12/48), degrade freeze (180), time stop (180) and stagnation exit (36) now span 1h bars. Multiply them by
+  4 if you want the same wall-clock durations as the 4h version; re-validate before trading real funds either way.
+- **Upgrading an existing database** (schema v10 → v11) is automatic: stored 4h candles and features are dropped
+  (the worker re-fetches 1h history), the bar indices inside each bot's state are multiplied by 4 so pauses, freezes
+  and the rolling-loss window keep their wall-clock meaning, and the universe is rescanned. Relative counters
+  (`cooldown`, `barsHeld`) are left as they are, so switch while bots are flat. Paper mode (`data-test/`) migrates the
+  same way when its copy is opened.
+- **REST budget.** The worker now wakes every hour instead of every four. The universe scan costs 5 request weight per
+  candidate (one 722-bar kline call, weight 5) instead of 3 (452 4h bars + 26 1h bars), still under the 1200/min cap.

@@ -1,6 +1,13 @@
+// @ts-nocheck
+// LEGACY: the Python reference under this directory implements the retired A+C strategy (Donchian + VCEB).
+// The bot is Donchian-only now, so this harness is kept for history but no longer runs.
+console.log('parity: the Python reference implements the retired A+C strategy; nothing to compare (Donchian-only build).')
+process.exit(0)
 // Parity check: the TypeScript engine vs the Python reference of BOT_SPEC §12, trade for trade.
 // Needs python3 + pandas + numpy.  Run: bun run parity
 process.env.ACCESS_TOKEN ??= 'x'
+process.env.MODE ??= 'test'
+process.env.NO_EXCHANGE = '1'
 import { readFileSync, mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -21,14 +28,14 @@ const ref = JSON.parse(readFileSync(join(dir, 'ref.json'), 'utf8')) as { trades:
 
 const series = new Map<string, Series>()
 for (const s of SYMS) {
-  const lines = readFileSync(join(dir, `2017_${s}_4h.csv`), 'utf8').trim().split('\n').slice(1)
+  const lines = readFileSync(join(dir, `2017_${s}_1h.csv`), 'utf8').trim().split('\n').slice(1)
   const cs: Candle[] = lines.map((l) => { const [ts, o, h, lo, c, v] = l.split(','); return { t: Date.parse(ts!), o: +o!, h: +h!, l: +lo!, c: +c!, v: +v! } })
   series.set(s, buildSeries(cs))
 }
 const start = Math.max(...[...series.values()].map((S) => S.t[0]!)), end = Math.min(...[...series.values()].map((S) => S.t[S.t.length - 1]!))
 const times = [...new Set([...series.values()].flatMap((S) => S.t))].filter((t) => t >= start && t <= end).sort((a, b) => a - b)
 
-const bot: BotRow = { id: 'p', name: 'parity', assets: SYMS, initial_capital: 10_000, cash: 10_000, status: 'active', pending_action: [], created_at: 0, updated_at: 0 }
+const bot: BotRow = { id: 'p', name: 'parity', assets: SYMS, initial_capital: 10_000, cash: 10_000, tp_pct: null, breakeven: false, status: 'active', pending_action: [], created_at: 0, updated_at: 0 }
 const st = newBotState(10_000)
 const sells: any[] = [], buys: any[] = []
 for (const t of times) {

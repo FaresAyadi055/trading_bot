@@ -24,7 +24,7 @@ import pandas as pd
 
 BULL, NEUTRAL, BEAR = 2, 1, 0
 STATE_NAME = {BULL: "BULL", NEUTRAL: "NEUTRAL", BEAR: "BEAR"}
-BAR = pd.Timedelta(hours=4)
+BAR = pd.Timedelta(hours=1)
 
 # --------------------------------------------------------------------------- 1. parameters
 P: Dict[str, Any] = {
@@ -572,7 +572,7 @@ def cross_section(rel_returns: Dict[str, float]) -> Dict[str, float]:
 
 # --------------------------------------------------------------------------- 6. CLI
 def load(data_dir: Path, symbol: str) -> pd.DataFrame:
-    df = pd.read_csv(data_dir / f"2017_{symbol}_4h.csv")
+    df = pd.read_csv(data_dir / f"2017_{symbol}_1h.csv")
     df["timestamp"] = pd.to_datetime(df["timestamp"])
     return (df.set_index("timestamp").sort_index()
             .loc[lambda d: ~d.index.duplicated(keep="last")])

@@ -1,18 +1,29 @@
 import { Hono } from 'hono'
-import { timingSafeEqual } from 'node:crypto'
 import { BAR_MS, config } from './config'
 import { db, getMeta, setMeta } from './db'
+import { apiRateLimit, authMiddleware, httpsGuard, isSecureRequest, loginWithToken, logout, securityHeaders, type AppEnv } from './security'
 import {
   activate, botView, cancelPending, createBot, deactivate, deleteBot, exportBot, gcMarketData, getBot, listBots, need,
-  neededSymbols, referencedSymbols, updateBot,
+  loadState, neededSymbols, referencedSymbols, syncUniverseToBots, updateBot,
 } from './bots'
 import { P, STRATEGY_NAME, STRATEGY_VERSION } from './params'
 import { processAll, upsertCandles } from './runner'
-import { flushNotifications } from './notify'
-import { assertTradable, setSymbolValidator } from './symbols'
-import { HttpError, parseCreate, parseUpdate, parseWhen } from './validate'
+import { flushNotifications, notifyApiFailure } from './notify'
+import { rt } from './runtime'
+import { getExchange, addPaperCapital } from './exchange'
+import { startTunnel, stopTunnel, tunnelStatus } from './tunnel'
+import { fetchFree, resetCapitalCache, snapshot } from './capital'
+import { closeBotNow, executeAll, monitorTick } from './live'
+import * as M from './messages'
+import { skipStaleBars } from './runner'
+import { HttpError, parseCreate, parseUniverseConfig, parseUpdate, parseWhen } from './validate'
+import {
+  deselectSymbol, getUniverseMax, markUniverseBar, saveUniverse,
+  setUniverseMax, universeRows, universeStatus,
+} from './universe_store'
+import { universeLooksBroken, universeSlotAt, type UniverseRow } from './universe'
 
-const app = new Hono()
+const app = new Hono<AppEnv>()
 
 // ---- worker wiring (Binance REST fetching lives in the worker) ----
 declare global { var __tbWorker: Worker | undefined }
@@ -24,8 +35,36 @@ function workerSymbols() {
   }))
 }
 function syncWorker(force = false) {
-  globalThis.__tbWorker?.postMessage({ type: 'config', base: config.binanceBase, delay: config.fetchDelayMs, symbols: workerSymbols(), force })
+  globalThis.__tbWorker?.postMessage({ type: 'config', base: config.dataBase, delay: config.fetchDelayMs, tagsUrl: config.universeTagsUrl, symbols: workerSymbols(), force })
 }
+
+let universeReqId = 0
+let universeRequestedAt = 0
+const UNIVERSE_REQUEST_TTL = 15 * 60_000
+/** How often the schedule is checked. A due slot is retried on every tick until a scan records it. */
+const UNIVERSE_TICK_MS = 30_000
+
+/**
+ * Ask the worker for a new universe snapshot. It is due once per scheduled slot (00:00 and 11:45 UTC); a slot
+ * that fails or is missed stays due, so the next tick retries instead of waiting for the following day.
+ */
+function refreshUniverse(force = false) {
+  const w = globalThis.__tbWorker
+  if (!w) return false
+  const now = Date.now()
+  const slot = universeSlotAt(now)
+  const lastSlot = Number(getMeta('universe_slot') ?? 0) || 0
+  if (!force && lastSlot >= slot) return false
+  // A slot that lands on a bar boundary must wait for that boundary's candle cycle: the snapshot and the signal
+  // pass have to be built from the same closed bar, and the scan must not run while a fetch is in flight.
+  if (!force && slot % BAR_MS === 0 && (Number(getMeta('worker_last_cycle') ?? 0) || 0) < slot) return false
+  if (!force && universeRequestedAt && now - universeRequestedAt < UNIVERSE_REQUEST_TTL) return false
+  universeRequestedAt = now
+  setMeta('universe_progress', 'requested')
+  w.postMessage({ type: 'universe', id: ++universeReqId, maxAssets: getUniverseMax(), slot })
+  return true
+}
+
 const waiting = new Map<number, (r: any[]) => void>()
 let rpcId = 0
 function startWorker() {
@@ -34,44 +73,99 @@ function startWorker() {
   w.onmessage = (e: MessageEvent) => {
     const m = e.data
     if (m.type === 'candles') upsertCandles(m.symbol, m.candles)
-    else if (m.type === 'error') { setMeta('worker_error', `${new Date().toISOString()} ${m.symbol}: ${m.message}`); console.error('[worker]', m.symbol, m.message) }
-    else if (m.type === 'validated') { waiting.get(m.id)?.(m.results); waiting.delete(m.id) }
-    else if (m.type === 'cycleDone') {
+    else if (m.type === 'error') {
+      setMeta('worker_error', `${new Date().toISOString()} ${m.symbol}: ${m.message}`); console.error('[worker]', m.symbol, m.message)
+      notifyApiFailure(`candles:${m.symbol}`, M.msgApiFailed(`Candles ${m.symbol}`, m.message))
+      void flushNotifications()
+      if (m.permanent) {
+        const held = listBots().some((b) => { const { st } = loadState(b.id); return st.position?.symbol === m.symbol || st.pending?.symbol === m.symbol })
+        if (!held) { deselectSymbol(m.symbol, 'delisted / not trading'); syncUniverseToBots(); syncWorker() }
+      }
+    } else if (m.type === 'universeProgress') {
+      setMeta('universe_progress', `${m.done}/${m.total}`)
+    } else if (m.type === 'universeResult') {
+      const rows = m.rows as UniverseRow[]
+      const selected = m.selected as string[]
+      const counts = m.counts as { total?: number; eligible?: number; volumeOk?: number } | undefined
+      const prev = universeRows(true).length
+      if (universeLooksBroken(prev, selected.length)) {
+        // Never replace a healthy universe with an empty/collapsed scan: a partial kline or API failure
+        // looks exactly like a legitimate small market, and wiping it would also drop the bots' candles.
+        const why = selected.length === 0
+          ? `scan returned no selected assets (${rows.length} candidates evaluated)`
+          : `scan collapsed from ${prev} to ${selected.length} selected assets`
+        setMeta('universe_progress', 'error')
+        setMeta('universe_error', `${new Date().toISOString()} ${why}; previous universe kept`)
+        // Back off like an ordinary scan request: otherwise the stale `universe_updated_bar` keeps this
+        // "due" and every worker cycle would immediately retry the failing scan.
+        universeRequestedAt = Date.now()
+        console.error('[universe]', why)
+        notifyApiFailure('universe', M.msgApiFailed('Universe scan', `${why}; previous universe kept`))
+        void flushNotifications()
+        return
+      }
+      saveUniverse(rows, selected)
+      universeRequestedAt = 0
+      setMeta('universe_slot', String(m.slot ?? universeSlotAt(m.at)))
+      if (counts) {
+        setMeta('universe_total_symbols', String(counts.total ?? 0))
+        setMeta('universe_eligible_symbols', String(counts.eligible ?? 0))
+      }
+      markUniverseBar(Math.floor(m.at / BAR_MS) - 1)
+      setMeta('universe_progress', 'done')
+      db.query('DELETE FROM meta WHERE key=?').run('universe_error')
+      syncUniverseToBots()
+      syncWorker(true)
+      console.log(`[universe] ${selected.length}/${getUniverseMax()} selected from ${rows.length} candidates in ${Math.round((m.at - m.startedAt) / 1000)}s`)
+    } else if (m.type === 'universeError') {
+      // A retryable error (the boundary bar is not published yet) must not burn the back-off window: clearing
+      // the timestamp lets the next schedule tick retry as soon as the exchange catches up.
+      universeRequestedAt = m.retryable ? 0 : Date.now()
+      setMeta('universe_progress', 'error')
+      setMeta('universe_error', `${new Date().toISOString()} ${m.message}`)
+      console.error('[universe]', m.message)
+      notifyApiFailure('universe', M.msgApiFailed('Universe scan', m.message))
+      void flushNotifications()
+    } else if (m.type === 'cycleDone') {
       setMeta('worker_last_cycle', String(m.at))
       if (m.ok) db.query('DELETE FROM meta WHERE key=?').run('worker_error') // a clean cycle supersedes any stale error
       try { processAll() } catch (err) { console.error('[processAll]', err) }
+      refreshUniverse()
       syncWorker() // a bot that entered / exited a trade changes which assets must be pulled
       void flushNotifications()
+      if (rt.live) void executeAll().catch((err) => console.error('[executeAll]', err)).finally(() => { syncWorker(); void flushNotifications() }) // real orders for the decisions just made
     }
   }
   globalThis.__tbWorker = w
-  setSymbolValidator((symbols) => new Promise((resolve, reject) => {
-    const id = ++rpcId
-    const timer = setTimeout(() => { waiting.delete(id); reject(new HttpError(503, 'binance_unavailable: symbol validation timed out')) }, 25_000)
-    waiting.set(id, (r) => { clearTimeout(timer); resolve(r) })
-    w.postMessage({ type: 'validate', id, symbols })
-  }))
   syncWorker()
 }
 
-// ---- auth ----
-const tokenOk = (given: string) => {
-  const a = Buffer.from(given), b = Buffer.from(config.accessToken)
-  return a.length === b.length && timingSafeEqual(a, b)
+/** Fresh free USDT of the account; the capital ledger cannot be enforced without it, so failure is a 503 (fail closed). */
+async function freeOrFail(): Promise<number> {
+  try { return await fetchFree() } catch (e) {
+    const msg = e instanceof Error ? e.message : String(e)
+    notifyApiFailure('balances', M.msgApiFailed('Account balance', msg))
+    void flushNotifications()
+    throw new HttpError(503, `binance_unavailable: could not read the account balance (${msg})`)
+  }
 }
-app.use('/api/*', async (c, next) => {
-  const h = c.req.header('authorization') ?? ''
-  const t = h.startsWith('Bearer ') ? h.slice(7) : (c.req.header('x-access-token') ?? '')
-  if (!t || !tokenOk(t)) return c.json({ error: 'unauthorized' }, 401)
-  await next()
-})
+const lockedNow = (id: string) => { const { st } = loadState(id); return st.position?.symbol ?? st.pending?.symbol ?? null }
+
+// ---- auth / HTTP hardening ----
+const body = async (c: any) => { try { return await c.req.json() } catch { return {} } }
+app.use('*', securityHeaders)
+app.use('*', httpsGuard)
+app.use('/api/*', apiRateLimit)
+// The session endpoint is the only API route reachable without a credential.
+app.post('/api/session', async (c) => loginWithToken(c, (await body(c)).token))
+app.delete('/api/session', (c) => logout(c))
+app.use('/api/*', authMiddleware)
 app.onError((err, c) => {
   if (err instanceof HttpError) return c.json(err.issues ? { error: err.message, issues: err.issues } : { error: err.message }, err.status as any)
   if (err instanceof SyntaxError) return c.json({ error: 'invalid JSON body' }, 400)
   console.error(err)
   return c.json({ error: 'internal_error' }, 500)
 })
-const body = async (c: any) => { try { return await c.req.json() } catch { return {} } }
 
 // ---- static dashboard (streamed from disk, not cached in memory) ----
 const page = () => new Response(Bun.file(new URL('../public/index.html', import.meta.url)), { headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' } })
@@ -87,14 +181,43 @@ app.get('/api/status', (c) => {
   const last = (db.query('SELECT symbol, MAX(open_time) t, COUNT(*) n FROM candles GROUP BY symbol').all() as any[])
   const pulled = neededSymbols()
   const tracked = [...referencedSymbols()].sort()
+  const uni = universeStatus()
   return c.json({
     now: Date.now(), nextBarAt: (Math.floor(Date.now() / BAR_MS) + 1) * BAR_MS, strategy: STRATEGY_VERSION,
-    strategies: STRATEGY_NAME, regimeAnchor: P.regimeAnchor, binanceBase: config.binanceBase, maxAssetsPerBot: config.maxAssetsPerBot,
+    strategies: STRATEGY_NAME, regimeAnchor: P.regimeAnchor, binanceBase: config.dataBase, executionBase: config.executionBase, mode: config.mode, exchange: getExchange().name, live: rt.live,
+    auth: c.get('auth'), secure: isSecureRequest(c),
+    universe: { selected: uni.selected.length, max: uni.maxAssets, candidates: uni.candidates, updatedAt: uni.updatedAt, updatedBar: uni.updatedBar, progress: getMeta('universe_progress'), error: getMeta('universe_error') },
     symbolsTracked: tracked, symbolsPulled: pulled, symbolsPaused: tracked.filter((s) => !pulled.includes(s)),
     workerLastCycle: Number(getMeta('worker_last_cycle') ?? 0) || null, workerError: getMeta('worker_error'),
     lastProcessedAt: Number(getMeta('last_processed_at') ?? 0) || null, candles: last, telegram: !!(config.telegramToken && config.telegramChatId),
+    tunnel: config.tunnel ? tunnelStatus() : null,
     schemaVersion: getMeta('schema_version'), botCount: listBots().length,
   })
+})
+app.get('/api/universe', (c) => c.json(universeStatus()))
+app.put('/api/universe/config', async (c) => {
+  const { maxAssets } = parseUniverseConfig(await body(c))
+  const max = setUniverseMax(maxAssets)
+  syncUniverseToBots()
+  syncWorker()
+  return c.json({ maxAssets: max })
+})
+app.post('/api/universe/refresh', (c) => {
+  const started = refreshUniverse(true)
+  return c.json({ started }, started ? 202 : 409)
+})
+app.get('/api/capital', async (c) => {
+  try { return c.json(await snapshot(c.req.query('fresh') === '1')) }
+  catch (e) { throw new HttpError(503, `binance_unavailable: ${e instanceof Error ? e.message : e}`) }
+})
+/** Paper mode only: credit fake USDT to the simulated account (dashboard "Add test capital"). */
+app.post('/api/paper/capital', async (c) => {
+  if (config.mode !== 'test') throw new HttpError(400, 'paper_capital_is_only_available_in_test_mode')
+  const amount = Number((await body(c)).amount)
+  if (!Number.isFinite(amount) || amount <= 0 || amount > 1e9) throw new HttpError(400, 'amount must be a positive number (max 1e9)')
+  const usdt = addPaperCapital(amount)
+  resetCapitalCache()
+  return c.json({ added: amount, usdt, mode: config.mode })
 })
 app.get('/api/market', (c) =>
   c.json((db.query('SELECT symbol, bar_time, features, updated_at FROM symbol_features ORDER BY symbol').all() as any[]).map((r) => ({ symbol: r.symbol, barTime: r.bar_time, updatedAt: r.updated_at, features: JSON.parse(r.features) }))))
@@ -102,30 +225,37 @@ app.get('/api/market', (c) =>
 app.get('/api/bots', (c) => c.json(listBots().map(botView)))
 app.post('/api/bots', async (c) => {
   const input = parseCreate(await body(c))
-  await assertTradable(input.assets)
-  const bot = createBot(input)
+  const free = rt.live ? await freeOrFail() : undefined // fresh balance, then check + insert synchronously: bots can never over-allocate
+  const bot = createBot(input, free)
   syncWorker()
   return c.json(botView(bot), 201)
 })
 app.get('/api/bots/:id', (c) => c.json(botView(need(c.req.param('id')))))
 app.patch('/api/bots/:id', async (c) => {
-  need(c.req.param('id'))
+  const id = c.req.param('id')
+  const cur = need(id)
   const input = parseUpdate(await body(c))
-  if (input.assets) await assertTradable(input.assets)
-  const b = updateBot(c.req.param('id'), input)
+  const free = rt.live && input.capital != null && input.capital > cur.initial_capital ? await freeOrFail() : undefined
+  const b = updateBot(id, input, free)
   gcMarketData()
   syncWorker()
   return c.json(botView(b))
 })
 app.delete('/api/bots/:id', async (c) => {
   const when = parseWhen(c.req.query('when'))
+  if (rt.live && when === 'now') await closeBotNow(c.req.param('id'))
   const r = deleteBot(c.req.param('id'), when)
   if (r === 'deleted') { gcMarketData(); syncWorker(); void flushNotifications() }
   return c.json({ result: r }, r === 'deleted' ? 200 : 202)
 })
-app.post('/api/bots/:id/activate', (c) => { const b = activate(c.req.param('id')); syncWorker(); void flushNotifications(); return c.json(botView(b)) })
+app.post('/api/bots/:id/activate', async (c) => {
+  const id = c.req.param('id')
+  const free = rt.live && need(id).status === 'inactive' ? await freeOrFail() : undefined
+  const b = activate(id, free); syncWorker(); void flushNotifications(); return c.json(botView(b))
+})
 app.post('/api/bots/:id/deactivate', async (c) => {
   const when = parseWhen(await body(c))
+  if (rt.live && when === 'now') await closeBotNow(c.req.param('id'))
   const b = deactivate(c.req.param('id'), when)
   gcMarketData()
   syncWorker()
@@ -149,9 +279,31 @@ app.get('/api/bots/:id/export', (c) => {
 
 // ---- boot ----
 if (!process.env.NO_WORKER) {
+  rt.live = true // execution + capital enforcement (real in live mode, simulated in paper mode; pure-engine tests leave it off)
+  // No catch-up replay: bars that closed while the process was down are skipped. There is no connectivity
+  // heartbeat; failures surface only through real requests (worker errors / order failures).
+  for (const b of listBots()) if (b.status === 'active') skipStaleBars(b.id)
+  syncUniverseToBots()
   startWorker()
+  refreshUniverse(true)
+  // Schedule tick: the 00:00 and 11:45 UTC slots are the only moments a new universe may be requested, and a
+  // slot that fails stays due, so this also acts as the retry loop.
+  setInterval(() => { try { refreshUniverse() } catch (e) { console.error('[universe]', e) } }, UNIVERSE_TICK_MS)
   void flushNotifications()
+  setInterval(() => void monitorTick().then(() => flushNotifications()).catch((e) => console.error('[monitor]', e)), config.stopPollMs)
+  void executeAll().catch((e) => console.error('[executeAll]', e))
+  console.log(`[boot] MODE=${config.mode} exchange=${getExchange().name} execution=${config.executionBase} data=${config.dataBase} url=${config.baseUrl}`)
 }
 
-export default { port: config.port, fetch: app.fetch, idleTimeout: 30 }
+// TUNNEL=true: start the temporary Cloudflare tunnel with the app and announce its URL once connected.
+// Not tied to the worker, so the dashboard/tunnel also work with NO_WORKER=1.
+if (config.tunnel && import.meta.main) {
+  startTunnel()
+  const shutdown = () => { stopTunnel(); process.exit(0) }
+  process.once('SIGINT', shutdown)
+  process.once('SIGTERM', shutdown)
+  process.once('exit', stopTunnel)
+}
+
+export default { port: config.port, hostname: config.host, fetch: app.fetch, idleTimeout: 30 }
 export { app, getBot }

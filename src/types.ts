@@ -11,32 +11,37 @@ export interface Position {
   entryFill: number
   qty: number
   notional: number         // USDT spent (cost basis, fee included)
-  initialStop: number
-  stop: number             // current stop / trail level (never loosened)
-  hardStop: number
+  initialStop: number      // entry - 3.0 ATR14
+  stop: number             // current trail stop (close-based trail exit level; never loosened)
+  hardStop: number         // entry - 3.5 ATR14, the intrabar hard stop
+  restingStop: number      // max(hardStop, stop - 0.75 ATR), the level resting on Binance
+  stopOrderId?: string | null
+  stopOrderPlaced?: number // stop price of the order currently resting on the exchange
   highestClose: number
   highestHigh: number
   ratcheted: boolean
   barsHeld: number
-  riskUsdt: number         // qty * (entryFill - initialStop), fixed at entry (R denominator)
+  riskUsdt: number         // qty * worst-case stop distance (hard stop + stop slippage)
+  maxUnrealizedR: number   // best unrealized R seen, for the stagnation exit
+  slip: number             // entry/exit slippage used by the simulated path
 }
 
 export interface PendingOrder {
   kind: 'entry' | 'exit'
   symbol: Symbol
   strategy: Strat
-  queuedBar: number        // absolute 4h bar index of the decision bar
+  queuedBar: number        // absolute bar index of the decision bar
   // entry only (frozen at the signal bar)
-  score?: number; atr?: number; stopAtr?: number; riskMult?: number
+  score?: number; atr?: number; stopAtr?: number; slip?: number
 }
 
 export interface RegimeRec { state: 0 | 1 | 2; pending: number | null; count: number }
 
-/** Per-day (6 bars) accumulator, flushed into the Telegram daily summary and then reset. */
+/** Per-day (BARS_PER_DAY bars) accumulator, flushed into the Telegram daily summary and then reset. */
 export interface DayLog {
   startBar: number                         // absolute bar index of the first bar of the accumulation
   lines: string[]                          // human-readable actions (capped)
-  signals: { A: number; C: number }
+  signals: { A: number }
   blocked: Record<string, number>          // reason -> count of blocked signals
   trades: number; pnl: number
 }
@@ -49,21 +54,27 @@ export interface BotState {
   pauseUntil: number | null                // bar index; entries blocked while set
   cooldown: number
   consecutiveLosses: number
-  frozenUntil: { A: number; C: number }    // bar index until which a strategy is degraded
-  rHistory: { A: number[]; C: number[] }   // last `degradeWindow` R per strategy
+  frozenUntil: { A: number }               // bar index until which the strategy is degraded
+  rHistory: { A: number[] }                // last `degradeWindow` R
   closedR: { bar: number; r: number }[]    // trades closed within the rolling loss window
   regime: RegimeRec
   counters: Record<string, number>
   day: DayLog
   blockNotified: Record<string, number>    // `${symbol}:${strat}:${reason}` -> bar index (alert de-duplication)
+  /** Live mode only: the engine decided to sell the open position at market; src/live.ts executes it (and retries until done). */
+  exitNow?: { reason: string; bar: number; t: number }
 }
 
 export interface BotRow {
   id: string
   name: string
-  assets: Symbol[]
+  assets: Symbol[]                          // snapshot of the dynamic universe (plus a held symbol)
   initial_capital: number
   cash: number
+  /** Optional take-profit threshold as a percentage of the entry capital (e.g. 20 = +20%); null/0 = off. */
+  tp_pct: number | null
+  /** Optional: once maxUnrealizedR reaches P.A.breakeven.atR, floor both stops at net breakeven + the ATR buffer. */
+  breakeven: boolean
   status: 'active' | 'inactive'
   pending_action: PendingAction[]
   created_at: number
@@ -73,13 +84,14 @@ export interface BotRow {
 export type PendingAction =
   | { type: 'deactivate'; requestedAt: number }
   | { type: 'delete'; requestedAt: number }
-  | { type: 'edit_assets'; assets: Symbol[]; requestedAt: number }
   | { type: 'set_capital'; capital: number; requestedAt: number }
 
 export interface TxRow {
   ts: number; bar_time: number | null; symbol: string | null; action: 'BUY' | 'SELL' | 'CAPITAL'
   strategy: string | null; price: number | null; qty: number | null; notional: number | null; fee: number | null
   pnl: number | null; pnl_pct: number | null; r_multiple: number | null; exit_reason: string | null; cash_after: number
+  /** Exchange order reference (spot orderId) of the real fill. Absent for simulated fills. */
+  order_ref?: string | null
 }
 export interface EvRow { ts: number; kind: string; symbol: string | null; detail: string }
 /** A Telegram message composed at event time and persisted in the outbox in the same transaction. */
