@@ -7,7 +7,7 @@ configuration). Keep this file current when you change anything.
 ```sh
 bun install
 cp .env.example .env     # set ACCESS_TOKEN, MODE=live|test; live also needs BINANCE_API_KEY/SECRET (Telegram optional)
-bun run dev              # http://localhost:3000/bot  (hot reload; dashboard also at /bot/dashboard)
+bun run dev              # http://localhost:3001/bot  (hot reload; dashboard also at /bot/dashboard)
 bun test                 # unit + lifecycle + notification + migration + capital + live-execution + security tests (in-memory sqlite, MockExchange)
 bun run smoke            # end-to-end: app + worker against a mock Binance server and a mock account (no credentials needed)
 bun run tunnel           # standalone tunnel (the app starts it automatically when TUNNEL=true)

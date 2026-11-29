@@ -13,7 +13,7 @@ Raspberry Pi Zero 2W (about 35 MB RSS).
 ```sh
 bun install
 cp .env.example .env        # set ACCESS_TOKEN and MODE; live also needs BINANCE_API_KEY/SECRET (Telegram optional)
-bun run dev                 # http://localhost:3000/bot
+bun run dev                 # http://localhost:3001/bot
 bun test                    # unit + lifecycle + capital + live-execution + paper + security tests (mock exchange)
 bun run smoke               # end-to-end: app + worker against a mock Binance and a mock account
 ```
@@ -122,7 +122,7 @@ migration, and editing it applies to an open trade too. Because the floor is per
 
 ## Security
 - Plaintext API traffic from public addresses is refused (`FORCE_HTTPS`) and page requests redirect to HTTPS.
-  Loopback and private LAN addresses (for example `http://raspberrypi.local:3000`) are exempt. Forwarded headers are
+  Loopback and private LAN addresses (for example `http://raspberrypi.local:3001`) are exempt. Forwarded headers are
   trusted only from the local tunnel/proxy, so a LAN client cannot spoof `CF-Connecting-IP`.
 - The access token is exchanged for a signed, HttpOnly, Secure, SameSite=Strict session cookie; scripts can keep using
   `Authorization: Bearer <token>`. The cookie is persistent (`Max-Age` + `Expires`, 30 days by default), so closing the
@@ -135,9 +135,9 @@ migration, and editing it applies to an open trade too. Because the floor is per
 1. In `.env`: `TUNNEL=true`. That is the only setting needed — on boot the app starts a temporary
    `https://<random>.trycloudflare.com` quick tunnel and sends the URL to Telegram (`TRUST_PROXY` defaults to 1
    while the tunnel is on). Add `HOST=0.0.0.0` to also serve the dashboard on the LAN, e.g.
-   `BASE_URL=http://raspberrypi.local:3000`.
+   `BASE_URL=http://raspberrypi.local:3001`.
 2. Start the app (`bun run start` or `bun run dev`); the tunnel starts with it. `TUNNEL=false` disables it.
-3. The tunnel forwards to `http://127.0.0.1:3000`. A quick tunnel's URL changes on every run and has no uptime
+3. The tunnel forwards to `http://127.0.0.1:3001`. A quick tunnel's URL changes on every run and has no uptime
    guarantee. For a stable hostname: `cp deploy/cloudflared.yml.example deploy/cloudflared.yml`, fill in the tunnel
    UUID / hostname, then set `TUNNEL_QUICK=false`.
 4. The app supervises cloudflared: if it exits, it is restarted with exponential back-off (1s → 60s). A quick tunnel
@@ -153,9 +153,9 @@ migration, and editing it applies to an open trade too. Because the floor is per
 | `ACCESS_TOKEN` | — | required (dashboard / API token) |
 | `MODE` | — | **required**: `live` (spot, real funds) or `test` (paper trading) |
 | `BINANCE_API_KEY`, `BINANCE_API_SECRET` | — | **required in live mode**; spot key, no withdrawals. Ignored in test mode |
-| `PORT` | 3000 | |
+| `PORT` | 3001 | |
 | `HOST` | `127.0.0.1` | bind address; `0.0.0.0` makes the dashboard reachable on the LAN |
-| `BASE_URL` | `http://<HOST>:<PORT>` | address shown in the boot log / tunnel message, e.g. `http://raspberrypi.local:3000` |
+| `BASE_URL` | `http://<HOST>:<PORT>` | address shown in the boot log / tunnel message, e.g. `http://raspberrypi.local:3001` |
 | `DB_PATH` | `data/trading.sqlite` | live database; in test mode it is the copy source (the paper DB is always separate) |
 | `PAPER_START_USDT` | 10000 | fake USDT seeded into a new paper account (test mode) |
 | `TEST_DB_PATH` | `data-test/trading.sqlite` | paper database file (test mode) |

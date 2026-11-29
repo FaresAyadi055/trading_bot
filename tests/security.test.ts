@@ -38,13 +38,13 @@ describe('transport', () => {
     expect(((await r.json()) as any).error).toBe('https_required')
   })
 
-  test('plaintext API is allowed from a local/LAN address (http://raspberrypi.local:3000)', async () => {
-    const r = await app.request('http://raspberrypi.local:3000/api/status', { headers: { ...bearer, ...ip(11) } })
+  test('plaintext API is allowed from a local/LAN address (http://raspberrypi.local:3001)', async () => {
+    const r = await app.request('http://raspberrypi.local:3001/api/status', { headers: { ...bearer, ...ip(11) } })
     expect(r.status).toBe(200)
   })
 
   test('local HTTP login issues a cookie that works without TLS', async () => {
-    const r = await app.request('http://raspberrypi.local:3000/api/session', {
+    const r = await app.request('http://raspberrypi.local:3001/api/session', {
       method: 'POST',
       headers: { 'content-type': 'application/json', ...ip(12) },
       body: JSON.stringify({ token: 'test-token' }),
@@ -175,16 +175,16 @@ describe('same-origin writes', () => {
   })
 
   test('a same-host write over plaintext HTTP works on the LAN', async () => {
-    const r = await app.request('http://raspberrypi.local:3000/api/session', {
+    const r = await app.request('http://raspberrypi.local:3001/api/session', {
       method: 'POST',
       headers: { 'content-type': 'application/json', ...ip(22) },
       body: JSON.stringify({ token: 'test-token' }),
     })
     expect(r.status).toBe(200)
     const cookie = (r.headers.get('set-cookie') ?? '').split(';')[0]
-    const w = await app.request('http://raspberrypi.local:3000/api/bots', {
+    const w = await app.request('http://raspberrypi.local:3001/api/bots', {
       method: 'POST',
-      headers: { cookie, 'content-type': 'application/json', origin: 'http://raspberrypi.local:3000', ...ip(22) },
+      headers: { cookie, 'content-type': 'application/json', origin: 'http://raspberrypi.local:3001', ...ip(22) },
       body: JSON.stringify({ capital: 100 }),
     })
     expect(w.status).toBe(201)
