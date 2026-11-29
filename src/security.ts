@@ -9,7 +9,7 @@ import { config } from './config'
  *
  * The access token is a long-lived shared secret, so it gets three layers of protection:
  *  1. TLS enforcement: plaintext API calls are refused from public addresses (loopback and
- *     private LAN addresses are exempt, so http://raspberrypi.local:3001 works at home), so the
+ *     private LAN addresses are exempt, so http://raspberrypi.local:3000 works at home), so the
  *     token is never accepted from an unencrypted public connection. Behind Cloudflare Tunnel the
  *     edge terminates TLS and `TRUST_PROXY=1` makes the forwarded scheme trustworthy.
  *  2. HttpOnly session cookies: the dashboard exchanges the token once for a signed, HttpOnly,

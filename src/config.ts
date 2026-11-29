@@ -34,7 +34,7 @@ const memoryDb = process.env.DB_PATH === ':memory:'
 const liveDbPath = process.env.DB_PATH && process.env.DB_PATH !== ':memory:' ? process.env.DB_PATH : 'data/trading.sqlite'
 const dbPath = memoryDb ? ':memory:' : mode === 'test' ? (process.env.TEST_DB_PATH ?? 'data-test/trading.sqlite') : liveDbPath
 
-const port = Number(process.env.PORT ?? 3001)
+const port = Number(process.env.PORT ?? 3000)
 /** Bind address. Loopback by default; HOST=0.0.0.0 makes the dashboard reachable on the LAN. */
 const host = process.env.HOST?.trim() || '127.0.0.1'
 // HOST=0.0.0.0 is a bind address, not something a browser can open.

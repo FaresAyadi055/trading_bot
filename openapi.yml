@@ -18,7 +18,7 @@ info:
     bot's `pendingActions` and applied as soon as the bot is flat. `when=now` closes any open
     position at market (exit reason `MANUAL`) and applies the action immediately.
 servers:
-  - url: http://localhost:3001
+  - url: http://localhost:3000
 security:
   - bearer: []
 components:

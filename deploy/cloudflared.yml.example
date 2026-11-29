@@ -19,7 +19,7 @@ credentials-file: /home/<user>/.cloudflared/<TUNNEL_UUID>.json
 
 ingress:
   - hostname: bot.example.com
-    service: http://127.0.0.1:3001
+    service: http://127.0.0.1:3000
     originRequest:
       connectTimeout: 30s
       noTLSVerify: false
