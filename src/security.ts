@@ -253,7 +253,10 @@ export function setSessionCookie(c: Context, value: string, expiresAt: number) {
     httpOnly: true,
     sameSite: 'Strict',
     secure: isSecureRequest(c),
+    // Both attributes: Max-Age is the modern one, Expires keeps older clients (and some embedded
+    // webviews) from turning the cookie into a session cookie that dies with the tab.
     maxAge: Math.max(1, Math.floor((expiresAt - Date.now()) / 1000)),
+    expires: new Date(expiresAt),
   })
 }
 
@@ -273,18 +276,33 @@ export function authenticate(c: Context): AuthResult {
   return cookie ? { ok: false, reason: 'invalid_session' } : { ok: false, reason: 'missing' }
 }
 
-/** Cookie-authenticated unsafe requests must come from the same origin (defence in depth on top of SameSite). */
+/**
+ * Host the browser used. Behind a proxy that rewrites `Host` the forwarded host is authoritative,
+ * but only when the proxy itself is trusted. Cloudflare Tunnel keeps the public Host and sends no
+ * `X-Forwarded-Host`, so the plain Host header is already the right value there.
+ */
+function browserHost(c: Context): string {
+  const host = new URL(c.req.url).host
+  if (!trustedForwarded(c)) return host
+  return c.req.header('x-forwarded-host')?.split(',')[0].trim() || host
+}
+
+/**
+ * Cookie-authenticated unsafe requests must come from the same origin (defence in depth on top of
+ * SameSite). The app is usually reached through a TLS-terminating tunnel/proxy, so the request
+ * arrives as `http://<public-host>` while the browser's Origin header says
+ * `https://<public-host>`: comparing against `new URL(c.req.url).origin` would reject every write
+ * with `cross_origin_request`. Compare the host instead, and the scheme only when it is actually
+ * knowable (direct TLS or a trusted proxy that forwarded `https`).
+ */
 function sameOrigin(c: Context): boolean {
   const origin = c.req.header('origin')
   if (!origin) return true
-  const expected = new URL(c.req.url).origin
-  if (origin === expected) return true
-  if (trustedForwarded(c)) {
-    const host = c.req.header('x-forwarded-host')?.split(',')[0].trim()
-    const proto = (c.req.header('x-forwarded-proto') ?? '').split(',')[0].trim() || 'https'
-    if (host && origin === `${proto}://${host}`) return true
-  }
-  return false
+  let given: URL
+  try { given = new URL(origin) } catch { return false }
+  if (given.protocol !== 'http:' && given.protocol !== 'https:') return false
+  if (given.host !== browserHost(c)) return false
+  return !isSecureRequest(c) || given.protocol === 'https:'
 }
 
 export const authMiddleware: MiddlewareHandler<AppEnv> = async (c, next) => {

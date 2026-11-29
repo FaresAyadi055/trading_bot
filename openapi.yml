@@ -198,8 +198,10 @@ paths:
         trade only needs its own asset); `symbolsPaused` = tracked but not pulled. Also returns `binanceBase` (used by the
         dashboard for live prices), `universe` (selection size, max, candidates, last refresh, scan progress, last error)
         and `strategy` (Donchian version). Live-version fields: `mode` (`live`|`test`), `exchange` (execution backend),
-        `executionBase`, `auth` and `secure`. There is no connectivity heartbeat: Telegram alerts are emitted only for
-        failed functional API requests or rejected orders.
+        `executionBase`, `auth` and `secure`. `tunnel` (when `TUNNEL=true`) reports the cloudflared supervisor:
+        `state` (`starting`|`up`|`down`|`stopped`), the current public `url`, `restarts` and `lastExitCode`. There is no
+        connectivity heartbeat: Telegram alerts are emitted only for failed functional API requests, rejected orders,
+        and tunnel restarts (which send the new URL).
       responses:
         '200':
           description: Status

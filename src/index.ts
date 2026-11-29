@@ -11,7 +11,7 @@ import { processAll, upsertCandles } from './runner'
 import { flushNotifications, notifyApiFailure } from './notify'
 import { rt } from './runtime'
 import { getExchange, addPaperCapital } from './exchange'
-import { startTunnel, stopTunnel } from './tunnel'
+import { startTunnel, stopTunnel, tunnelStatus } from './tunnel'
 import { fetchFree, resetCapitalCache, snapshot } from './capital'
 import { closeBotNow, executeAll, monitorTick } from './live'
 import * as M from './messages'
@@ -190,6 +190,7 @@ app.get('/api/status', (c) => {
     symbolsTracked: tracked, symbolsPulled: pulled, symbolsPaused: tracked.filter((s) => !pulled.includes(s)),
     workerLastCycle: Number(getMeta('worker_last_cycle') ?? 0) || null, workerError: getMeta('worker_error'),
     lastProcessedAt: Number(getMeta('last_processed_at') ?? 0) || null, candles: last, telegram: !!(config.telegramToken && config.telegramChatId),
+    tunnel: config.tunnel ? tunnelStatus() : null,
     schemaVersion: getMeta('schema_version'), botCount: listBots().length,
   })
 })

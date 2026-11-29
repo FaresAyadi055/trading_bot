@@ -85,6 +85,9 @@ describe('session cookie', () => {
     expect(set.toLowerCase()).toContain('httponly')
     expect(set.toLowerCase()).toContain('secure')
     expect(set.toLowerCase()).toContain('samesite=strict')
+    // Persistent, not a session cookie: closing the tab/browser must not ask for the token again.
+    expect(set.toLowerCase()).toContain('max-age=')
+    expect(set.toLowerCase()).toContain('expires=')
 
     const cookie = set.split(';')[0]
     const s = await https('/api/status', { headers: { cookie, ...ip(5) } })
@@ -122,6 +125,69 @@ describe('session cookie', () => {
       })
       expect(r.status).toBe(401)
     }
+  })
+})
+
+describe('same-origin writes', () => {
+  /** Log in through a TLS-terminating proxy: the hop to the app is plain HTTP, the browser is on HTTPS. */
+  async function loginBehindTlsProxy(n: number): Promise<string> {
+    const r = await app.request('http://bot.example.com/api/session', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-forwarded-proto': 'https', ...ip(n) },
+      body: JSON.stringify({ token: 'test-token' }),
+    })
+    expect(r.status).toBe(200)
+    return (r.headers.get('set-cookie') ?? '').split(';')[0]
+  }
+
+  test('a write behind a TLS-terminating proxy works even without X-Forwarded-Host', async () => {
+    const cookie = await loginBehindTlsProxy(20)
+    // Cloudflare Tunnel keeps the public Host header but sends only X-Forwarded-Proto.
+    const r = await app.request('http://bot.example.com/api/bots', {
+      method: 'POST',
+      headers: {
+        cookie,
+        'content-type': 'application/json',
+        origin: 'https://bot.example.com',
+        'x-forwarded-proto': 'https',
+        ...ip(20),
+      },
+      body: JSON.stringify({ capital: 100 }),
+    })
+    expect(r.status).toBe(201)
+  })
+
+  test('a write from another origin is still refused', async () => {
+    const cookie = await loginBehindTlsProxy(21)
+    const r = await app.request('http://bot.example.com/api/bots', {
+      method: 'POST',
+      headers: {
+        cookie,
+        'content-type': 'application/json',
+        origin: 'https://evil.example.com',
+        'x-forwarded-proto': 'https',
+        ...ip(21),
+      },
+      body: JSON.stringify({ capital: 100 }),
+    })
+    expect(r.status).toBe(403)
+    expect(((await r.json()) as any).error).toBe('cross_origin_request')
+  })
+
+  test('a same-host write over plaintext HTTP works on the LAN', async () => {
+    const r = await app.request('http://raspberrypi.local:3000/api/session', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', ...ip(22) },
+      body: JSON.stringify({ token: 'test-token' }),
+    })
+    expect(r.status).toBe(200)
+    const cookie = (r.headers.get('set-cookie') ?? '').split(';')[0]
+    const w = await app.request('http://raspberrypi.local:3000/api/bots', {
+      method: 'POST',
+      headers: { cookie, 'content-type': 'application/json', origin: 'http://raspberrypi.local:3000', ...ip(22) },
+      body: JSON.stringify({ capital: 100 }),
+    })
+    expect(w.status).toBe(201)
   })
 })
 

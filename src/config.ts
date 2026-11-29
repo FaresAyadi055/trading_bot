@@ -97,7 +97,11 @@ export const config = {
   forceHttps: process.env.FORCE_HTTPS !== '0',
   /** Optional separate key for signing session cookies (defaults to the access token). */
   sessionSecret: process.env.SESSION_SECRET ?? '',
-  sessionTtlMs: Math.max(60, num(process.env.SESSION_TTL_SECONDS, 12 * 3600)) * 1000,
+  /**
+   * Dashboard session lifetime. Long by default: the token is a permanent shared secret anyway, so
+   * a short cookie only forces the user to retype it, it does not rotate anything.
+   */
+  sessionTtlMs: Math.max(60, num(process.env.SESSION_TTL_SECONDS, 30 * 24 * 3600)) * 1000,
   authRateLimitWindowMs: Math.max(1, num(process.env.AUTH_RATE_LIMIT_WINDOW_SECONDS, 300)) * 1000,
   authRateLimitMax: Math.max(1, num(process.env.AUTH_RATE_LIMIT_MAX, 5)),
   authRateLimitBlockMs: Math.max(0, num(process.env.AUTH_RATE_LIMIT_BLOCK_SECONDS, 900)) * 1000,

@@ -125,7 +125,9 @@ migration, and editing it applies to an open trade too. Because the floor is per
   Loopback and private LAN addresses (for example `http://raspberrypi.local:3000`) are exempt. Forwarded headers are
   trusted only from the local tunnel/proxy, so a LAN client cannot spoof `CF-Connecting-IP`.
 - The access token is exchanged for a signed, HttpOnly, Secure, SameSite=Strict session cookie; scripts can keep using
-  `Authorization: Bearer <token>`.
+  `Authorization: Bearer <token>`. The cookie is persistent (`Max-Age` + `Expires`, 30 days by default), so closing the
+  tab or the browser does not ask for the token again. Writes from the dashboard also work behind a TLS-terminating
+  proxy/tunnel (the Origin check uses the browser-visible host/scheme, not the proxy's plaintext hop).
 - Per-IP failed-auth lockout and a per-IP API request budget. Security headers (CSP, HSTS, nosniff, frame deny) are set
   on every response.
 
@@ -138,7 +140,11 @@ migration, and editing it applies to an open trade too. Because the floor is per
 3. The tunnel forwards to `http://127.0.0.1:3000`. A quick tunnel's URL changes on every run and has no uptime
    guarantee. For a stable hostname: `cp deploy/cloudflared.yml.example deploy/cloudflared.yml`, fill in the tunnel
    UUID / hostname, then set `TUNNEL_QUICK=false`.
-4. `TUNNEL_NOTIFY=false` keeps the tunnel but skips the Telegram message. `bun run tunnel` runs the tunnel
+4. The app supervises cloudflared: if it exits, it is restarted with exponential back-off (1s → 60s). A quick tunnel
+   gets a new hostname, and Telegram receives **“Tunnel restarted — new URL”** with the new link and the dead one.
+   A named tunnel keeps its hostname, so a restart is logged but not re-sent. `/api/status` exposes
+   `tunnel: { state, url, restarts, lastExitCode }` (`state` = `starting`/`up`/`down`/`stopped`).
+5. `TUNNEL_NOTIFY=false` keeps the tunnel but skips the Telegram message. `bun run tunnel` runs the tunnel
    standalone (without the app); do not use it while the app already runs with `TUNNEL=true`.
 
 ## Configuration (`.env`)
@@ -170,7 +176,7 @@ migration, and editing it applies to an open trade too. Because the floor is per
 | `CLOUDFLARED_BIN` | `cloudflared` | cloudflared binary name or absolute path |
 | `FORCE_HTTPS` | 1 | set `0` only on a trusted LAN |
 | `SESSION_SECRET` | access token | optional separate key for session cookies |
-| `SESSION_TTL_SECONDS` | 43200 | session cookie lifetime |
+| `SESSION_TTL_SECONDS` | 2592000 | dashboard session lifetime (30 days); the cookie is persistent and survives closing the browser |
 | `AUTH_RATE_LIMIT_MAX` / `AUTH_RATE_LIMIT_WINDOW_SECONDS` / `AUTH_RATE_LIMIT_BLOCK_SECONDS` | 5 / 300 / 900 | failed-login budget and lockout |
 | `API_RATE_LIMIT_MAX` / `API_RATE_LIMIT_WINDOW_SECONDS` | 240 / 60 | per-IP API budget |
 | `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID` | — | optional, but strongly recommended in live mode |

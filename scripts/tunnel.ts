@@ -11,9 +11,9 @@ if (!config.tunnel) {
 const t = startTunnel({ echo: true })
 if (!t) process.exit(1)
 
-const forward = (signal: NodeJS.Signals) => { try { t.child.kill(signal) } catch { /* already exited */ } }
-process.on('SIGINT', () => forward('SIGINT'))
-process.on('SIGTERM', () => forward('SIGTERM'))
+const stop = () => t.stop()
+process.on('SIGINT', stop)
+process.on('SIGTERM', stop)
 
 const code = await t.done
 process.exit(code)
