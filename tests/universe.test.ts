@@ -80,17 +80,25 @@ test('eligibility: real assets ending in UP / RUP / SETUP are not mistaken for l
   }
 })
 
-test('eligibility: Monitoring and bStocks are rejected, Seed listings are allowed', () => {
+test('eligibility: Monitoring is live-only, bStocks is always rejected, Seed listings are allowed', () => {
   const row = (tags?: string[]) => ({ symbol: 'BTCUSDT', status: 'TRADING', quoteAsset: 'USDT', isSpotTradingAllowed: true, tags })
   expect(eligibleSymbol(row(undefined))).toBe(true)
   expect(eligibleSymbol(row([]))).toBe(true)
   expect(eligibleSymbol(row(['spot']))).toBe(true)
   expect(eligibleSymbol(row(['Seed']))).toBe(true)
   expect(eligibleSymbol(row(['seed']))).toBe(true)
+  // Live: an asset under review is a delisting risk.
   expect(eligibleSymbol(row(['Monitoring']))).toBe(false)
   expect(eligibleSymbol(row(['monitoring']))).toBe(false)
-  expect(eligibleSymbol(row(['bStocks']))).toBe(false)
   expect(eligibleSymbol(row(['Monitoring', 'Seed']))).toBe(false)
+  // Paper mode (MODE=test): simulated funds, so Monitoring-tagged assets are allowed.
+  expect(eligibleSymbol(row(['Monitoring']), { allowMonitoring: true })).toBe(true)
+  expect(eligibleSymbol(row(['monitoring']), { allowMonitoring: true })).toBe(true)
+  expect(eligibleSymbol(row(['Monitoring', 'Seed']), { allowMonitoring: true })).toBe(true)
+  // Tokenized equities stay out in every mode.
+  expect(eligibleSymbol(row(['bStocks']))).toBe(false)
+  expect(eligibleSymbol(row(['bStocks']), { allowMonitoring: true })).toBe(false)
+  expect(eligibleSymbol(row(['Monitoring', 'bStocks']), { allowMonitoring: true })).toBe(false)
 })
 
 test('liquidity: the 24h floor AND the 30-day median floor must both hold', () => {

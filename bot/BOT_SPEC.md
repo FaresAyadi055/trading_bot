@@ -32,7 +32,7 @@ These filters select assets where this specific setup has structural reasons to 
 
 | # | filter | condition | why |
 |---|---|---|---|
-| 1 | **Eligibility** | status TRADING, quote = USDT, spot allowed, no `Monitoring` or `bStocks` tag (`Seed` listings are allowed), not a stablecoin, leveraged token, or wrapped/pegged asset (WBTC, WBETH, etc.) | Pegged, leveraged and tokenized-equity assets have no real crypto breakouts and distort rankings |
+| 1 | **Eligibility** | status TRADING, quote = USDT, spot allowed, no `Monitoring` or `bStocks` tag (`Seed` listings are allowed; `Monitoring` is allowed in paper mode `MODE=test`), not a stablecoin, leveraged token, or wrapped/pegged asset (WBTC, WBETH, etc.) | Pegged, leveraged and tokenized-equity assets have no real crypto breakouts and distort rankings |
 | 2 | **Liquidity** | 24h quote volume ≥ $2M over the 24 closed 1h bars **and** 30-day median daily dollar volume ≥ $1.5M | filters low-volume markets while the median rejects one-off volume spikes |
 | 3 | **History** | at least 450 contiguous 1h bars (about 19 days), no gaps | Matches `dataOk` at 400 bars, plus a buffer for the Donchian-40 and ATR warmup |
 

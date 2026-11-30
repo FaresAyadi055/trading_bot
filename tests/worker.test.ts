@@ -76,3 +76,63 @@ test('universe scan: 1h bars only, one request per candidate, volume + median fr
     server.stop(true)
   }
 }, 30_000)
+
+test('universe scan: Monitoring tag is dropped live and kept in paper mode', async () => {
+  const now = Date.now()
+  const openBar = Math.floor(now / BAR_MS) * BAR_MS
+  const PX = 100
+  const SYMS2 = ['BTCUSDT', 'MONUSDT']
+  const server = Bun.serve({
+    port: 0,
+    fetch(req) {
+      const u = new URL(req.url)
+      if (u.pathname === '/api/v3/exchangeInfo')
+        return Response.json({ symbols: SYMS2.map((symbol) => ({ symbol, status: 'TRADING', quoteAsset: 'USDT', isSpotTradingAllowed: true })) })
+      if (u.pathname === '/api/v3/ticker/24hr') return Response.json(SYMS2.map((symbol) => ({ symbol, quoteVolume: '50000000' })))
+      // Public product metadata: MONUSDT is under review (delisting risk).
+      if (u.pathname === '/tags') return Response.json({ data: [{ s: 'MONUSDT', tags: ['Monitoring'] }] })
+      if (u.pathname !== '/api/v3/klines') return new Response('nf', { status: 404 })
+      const limit = Number(u.searchParams.get('limit'))
+      const n = Math.min(limit, 1000)
+      const rows = Array.from({ length: n }, (_, k) => {
+        const t = openBar - (n - 1 - k) * BAR_MS
+        return [t, String(PX), String(PX), String(PX), String(PX), String(3000), t + BAR_MS - 1]
+      })
+      return Response.json(rows)
+    },
+  })
+  const scan = async (allowMonitoring: boolean): Promise<any> => {
+    const worker = new Worker(new URL('../src/worker.ts', import.meta.url))
+    try {
+      return await new Promise((resolve, reject) => {
+        const timer = setTimeout(() => reject(new Error('universe scan timed out')), 20_000)
+        worker.onmessage = (e: MessageEvent) => {
+          const m = e.data
+          if (m.type === 'universeResult' || m.type === 'universeError') { clearTimeout(timer); resolve(m) }
+        }
+        worker.postMessage({
+          type: 'config', base: `http://localhost:${server.port}`, delay: 10,
+          tagsUrl: `http://localhost:${server.port}/tags`, allowMonitoring, symbols: [], force: true,
+        })
+        worker.postMessage({ type: 'universe', id: 1, maxAssets: 10, slot: 0 })
+      })
+    } finally { worker.terminate() }
+  }
+  try {
+    // Live: Monitoring is an eligibility failure, so the asset never reaches the kline scan.
+    const live = await scan(false)
+    expect(live.type).toBe('universeResult')
+    expect(live.counts.eligible).toBe(1)
+    expect(live.selected).toEqual(['BTCUSDT'])
+    expect(live.rows.some((r: any) => r.symbol === 'MONUSDT')).toBe(false)
+
+    // Paper mode: the same asset is evaluated and selected.
+    const paper = await scan(true)
+    expect(paper.type).toBe('universeResult')
+    expect(paper.counts.eligible).toBe(2)
+    expect(paper.selected).toEqual(['BTCUSDT', 'MONUSDT'])
+    expect(paper.rows.find((r: any) => r.symbol === 'MONUSDT').selected).toBe(true)
+  } finally {
+    server.stop(true)
+  }
+}, 60_000)

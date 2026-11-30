@@ -67,7 +67,8 @@ bun run smoke               # end-to-end: app + worker against a mock Binance an
 - **No manual asset selection.** A dynamic universe filter (`src/universe.ts`) is rebuilt twice a day, at **00:00 and
   11:45 UTC**, using three layers: (1) eligibility from `exchangeInfo` plus Binance's public product metadata (TRADING,
   USDT quote, spot, no `Monitoring`- or `bStocks`-tagged, stable, leveraged or wrapped assets; `Seed` listings are
-  allowed), (2) 24h quote volume ≥ $2M over closed 1h bars **and** a 30-day median daily dollar volume ≥ $1.5M,
+  allowed; `Monitoring` is allowed in paper mode `MODE=test`, where no real funds are at risk),
+  (2) 24h quote volume ≥ $2M over closed 1h bars **and** a 30-day median daily dollar volume ≥ $1.5M,
   (3) at least 450 contiguous 1h bars. Survivors are ranked by 24h volume and
   capped at the configured maximum (default 60). The maximum number of assets is stored in the database and editable from the
   API/dashboard.

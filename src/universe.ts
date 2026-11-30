@@ -1,6 +1,7 @@
 // Pure dynamic-universe logic. The filter is deliberately limited to three layers:
 //   1. eligibility (exchangeInfo: TRADING, USDT quote, spot, no stable/fiat-pegged/gold-backed/leveraged/wrapped,
-//      no `Monitoring` or `bStocks` product tag; `Seed` listings are allowed)
+//      no `Monitoring` or `bStocks` product tag; `Seed` listings are allowed. Paper mode (MODE=test) keeps
+//      `Monitoring`-tagged assets, since only simulated funds are at risk)
 //   2. liquidity: 24h quote volume >= P.universe.volume24hMinUsd AND median daily dollar volume >=
 //      P.universe.medianDailyMinUsd over the last 30 complete days
 //   3. at least P.universe.historyBars contiguous bars (1h)
@@ -165,13 +166,24 @@ export interface EligibilityRow {
   tags?: readonly string[]
 }
 
+export interface EligibilityOpts {
+  /**
+   * Paper mode only: keep `Monitoring`-tagged assets. `Monitoring` marks an asset under review (delisting risk),
+   * which matters for real funds but not for simulated ones; `bStocks` stays excluded in every mode.
+   */
+  allowMonitoring?: boolean
+}
+
+const BLOCKED_TAGS = /^(monitoring|bstocks)$/i
+const BLOCKED_TAGS_PAPER = /^bstocks$/i
+
 /** Eligibility heuristic for exchangeInfo rows (layer 1). */
-export function eligibleSymbol(s: EligibilityRow): boolean {
+export function eligibleSymbol(s: EligibilityRow, opts: EligibilityOpts = {}): boolean {
   if (s.quoteAsset !== 'USDT' || s.status !== 'TRADING' || s.isSpotTradingAllowed === false) return false
   // `Monitoring` marks an asset under review (delisting risk) and `bStocks` the tokenized-equity products, which
   // trade on an equity calendar and gap outside crypto hours. `Seed` (new listings) is deliberately allowed.
   // The spot exchangeInfo payload does not expose tags, so the worker attaches the public product tags when available.
-  if (s.tags?.some((t) => /^(monitoring|bstocks)$/i.test(t))) return false
+  if (s.tags?.some((t) => (opts.allowMonitoring ? BLOCKED_TAGS_PAPER : BLOCKED_TAGS).test(t))) return false
   const base = s.symbol.slice(0, -4)
   // Stablecoins / fiat pegs. Their tiny ATR makes a 0.02% move look like a
   // multi-ATR breakout, so they must never reach the Donchian scan.

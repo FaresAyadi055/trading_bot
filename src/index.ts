@@ -35,7 +35,10 @@ function workerSymbols() {
   }))
 }
 function syncWorker(force = false) {
-  globalThis.__tbWorker?.postMessage({ type: 'config', base: config.dataBase, delay: config.fetchDelayMs, tagsUrl: config.universeTagsUrl, symbols: workerSymbols(), force })
+  globalThis.__tbWorker?.postMessage({
+    type: 'config', base: config.dataBase, delay: config.fetchDelayMs, tagsUrl: config.universeTagsUrl,
+    allowMonitoring: config.mode === 'test', symbols: workerSymbols(), force,
+  })
 }
 
 let universeReqId = 0
