@@ -268,7 +268,7 @@ document.addEventListener('click',async(e)=>{
           <div style="text-align:right"><div class="k">Take-profit PnL</div><div class="v up" id="tppnl">–</div></div>
         </div>
         <label style="margin-top:8px">Take-profit threshold — <span id="tpval">off</span></label>
-        <input id="tp" type="range" min="0" max="200" step="1" value="0" style="width:100%">
+        <input id="tp" type="range" min="0" max="200" step="0.5" value="0" style="width:100%">
         <div class="mut" style="font-size:12px">Auto-exits when the position reaches this PnL. 0 = disabled. Base: current capital.</div>
       </div>`,
       ()=>api('POST','/bots',{name:dlg.querySelector('#n').value||undefined,capital:+dlg.querySelector('#c').value,takeProfitPct:+dlg.querySelector('#tp').value,breakeven:dlg.querySelector('#be').checked}),'Create',
@@ -295,7 +295,7 @@ document.addEventListener('click',async(e)=>{
           <div style="text-align:right"><div class="k">Take-profit PnL</div><div class="v up" id="tppnl">–</div></div>
         </div>
         <label style="margin-top:8px">Take-profit threshold — <span id="tpval">off</span></label>
-        <input id="tp" type="range" min="0" max="200" step="1" value="${Math.round(b.takeProfitPct||0)}" style="width:100%">
+        <input id="tp" type="range" min="0" max="200" step="0.5" value="${Math.round((b.takeProfitPct||0)*2)/2}" style="width:100%">
         <div class="mut" style="font-size:12px">Auto-exits when the position reaches this PnL (applies to an open trade too). 0 = disabled. Base: <span id="tpbase">current cash</span>.</div>
       </div>`,
       ()=>{const body={name:dlg.querySelector('#n').value};const c=+dlg.querySelector('#c').value;if(c!==b.initialCapital)body.capital=c;body.breakeven=dlg.querySelector('#be').checked;body.takeProfitPct=+dlg.querySelector('#tp').value;return api('PATCH','/bots/'+id,body)},'Save',
