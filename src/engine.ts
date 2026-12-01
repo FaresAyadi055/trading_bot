@@ -67,7 +67,7 @@ export function closePosition(bot: BotRow, st: BotState, fx: Fx, o: StepOpts, ba
   inc(st.counters, 'trades'); inc(st.counters, `exit_${reason}`)
 
   st.consecutiveLosses = r < 0 ? st.consecutiveLosses + 1 : 0
-  st.cooldown = cooldownBars(reason, st.consecutiveLosses)
+  st.cooldown = bot.no_cooldown ? 0 : cooldownBars(reason, st.consecutiveLosses)
   const hist = st.rHistory[pos.strategy]
   hist.push(r)
   while (hist.length > P.degradeWindow) hist.shift()
@@ -356,7 +356,7 @@ function scan(bot: BotRow, st: BotState, rows: Map<string, Row>, live: Row[], i:
   const degraded = { A: st.frozenUntil.A > i }
   const block: BlockReason | null =
     st.pauseUntil != null ? 'drawdown_pause'
-      : st.cooldown > 0 ? 'cooldown'
+      : st.cooldown > 0 && !bot.no_cooldown ? 'cooldown'
         : weekR <= P.lossFloorR ? 'rolling_loss_cap'
           : degraded.A ? 'strategy_degraded' : null
   const reg = P.regime.table[st.regime.state]!

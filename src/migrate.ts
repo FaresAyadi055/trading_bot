@@ -5,7 +5,7 @@ import { newBotState, newDay } from './engine'
 import { barIndex } from './time'
 import type { BotState, Position } from './types'
 
-export const SCHEMA_VERSION = 11
+export const SCHEMA_VERSION = 12
 
 export function migrate(db: Database, from: number): void {
   if (from < 2) v1ToV2(db)
@@ -18,6 +18,7 @@ export function migrate(db: Database, from: number): void {
   if (from < 9) v8ToV9(db)
   if (from < 10) v9ToV10(db)
   if (from < 11) v10ToV11(db)
+  if (from < 12) v11ToV12(db)
   db.query("INSERT INTO meta(key,value) VALUES('schema_version',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value").run(String(SCHEMA_VERSION))
 }
 
@@ -193,4 +194,10 @@ function v10ToV11(db: Database) {
       } catch { /* malformed: leave it to the operator */ }
     }
   })()
+}
+
+/** v12 (cooldown override): per-bot flag that skips the post-exit cooldown; existing bots keep the cooldown. */
+function v11ToV12(db: Database) {
+  const has = db.query("SELECT 1 FROM pragma_table_info('bots') WHERE name='no_cooldown'").get()
+  if (!has) db.exec('ALTER TABLE bots ADD COLUMN no_cooldown INTEGER NOT NULL DEFAULT 0')
 }

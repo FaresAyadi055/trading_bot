@@ -86,7 +86,10 @@ test('validation: hand-written parsing, capital and universe config', () => {
   expect(c.capital).toBe(100)
   expect(m.v.parseCreate({ capital: 100, takeProfitPct: 20 }).takeProfitPct).toBe(20)
   expect(m.v.parseCreate({ capital: 100, breakeven: true }).breakeven).toBe(true)
+  expect(m.v.parseCreate({ capital: 100, noCooldown: true }).noCooldown).toBe(true)
+  expect(m.v.parseUpdate({ noCooldown: false }).noCooldown).toBe(false)
   expect(() => m.v.parseCreate({ capital: 100, breakeven: 'yes' })).toThrow()
+  expect(() => m.v.parseCreate({ capital: 100, noCooldown: 'yes' })).toThrow()
   expect(() => m.v.parseCreate({ capital: 100, takeProfitPct: 201 })).toThrow()
   expect(m.v.parseUpdate({ takeProfitPct: null }).takeProfitPct).toBeNull()
   expect(m.v.parseUpdate({ takeProfitPct: 0 }).takeProfitPct).toBe(0)
@@ -306,6 +309,41 @@ test('time and stagnation exits: stagnation at 24 bars, time stop at 48', () => 
   m.engine.stepBot(winner.bot, winner.st, new Map([['BTCUSDT', bar]]), END + BAR, fxt, { now: Date.now(), fresh: true })
   expect(winner.st.position).toBeNull()
   expect(fxt.tx.find((t: any) => t.action === 'SELL')!.exit_reason).toBe('TIME')
+})
+
+test('cooldown override: no_cooldown skips the post-exit pause and releases an active one', () => {
+  const makeBar = (low: number) => ({
+    symbol: 'BTCUSDT', t: END, open: 100, high: 100.2, low, close: 100, volume: 1, ema200: 90, atr14: 1,
+    donchian40: 95, donchianLow40: 80, volRatio: 2, persistenceEr: 0.8, relReturn: 0.1, atrPctPctl: 0.5,
+    volumeUsdMedian: 1e9, dataOk: true, signalA: false,
+  })
+  const make = (noCooldown: boolean) => {
+    const bot: any = { id: 'nc', name: 'nc', assets: ['BTCUSDT'], initial_capital: 100, cash: 0, tp_pct: null, breakeven: false, no_cooldown: noCooldown, status: 'active', pending_action: [] }
+    const st = m.engine.newBotState(0)
+    st.position = {
+      symbol: 'BTCUSDT', strategy: 'A', entryTs: END, entryFill: 100, qty: 1, notional: 100,
+      initialStop: 97, stop: 97, hardStop: 96.5, restingStop: 96.5, highestClose: 100, highestHigh: 100,
+      ratcheted: false, barsHeld: 1, riskUsdt: 3.5, maxUnrealizedR: 0, slip: 0.001,
+    }
+    return { bot, st }
+  }
+  // a stop-out sets the normal 12-bar cooldown; the override leaves it at 0
+  for (const noCooldown of [false, true]) {
+    const { bot, st } = make(noCooldown)
+    m.engine.stepBot(bot, st, new Map([['BTCUSDT', makeBar(96)]]), END, m.types.newFx(), { now: Date.now(), fresh: true })
+    expect(st.position).toBeNull()
+    expect(st.cooldown).toBe(noCooldown ? 0 : 12)
+  }
+  // an already-running cooldown is ignored by the scan, so the next signal can enter immediately
+  const bot: any = { id: 'nc2', name: 'nc2', assets: ['XUSDT'], initial_capital: 1000, cash: 1000, no_cooldown: true, status: 'active', pending_action: [] }
+  const st = m.engine.newBotState(1000)
+  st.cooldown = 5
+  const row = {
+    symbol: 'XUSDT', t: END, open: 100, high: 106, low: 99, close: 106, volume: 500, ema200: 90, atr14: 2, donchian40: 102, donchianLow40: 98,
+    volRatio: 3, persistenceEr: 1, relReturn: 0.1, atrPctPctl: 0.5, volumeUsdMedian: 1e9, dataOk: true, signalA: true,
+  }
+  m.engine.stepBot(bot, st, new Map([['XUSDT', row]]), END, m.types.newFx(), { now: Date.now(), fresh: true })
+  expect(st.pending?.strategy).toBe('A')
 })
 
 test('optional stop-to-breakeven: +0.5R floors both stops at net breakeven, then trails up', () => {

@@ -75,6 +75,8 @@ export interface BotRow {
   tp_pct: number | null
   /** Optional: once maxUnrealizedR reaches P.A.breakeven.atR, floor both stops at net breakeven + the ATR buffer. */
   breakeven: boolean
+  /** 1 = skip the post-exit cooldown; new entries are not blocked after a stop or a losing streak. */
+  no_cooldown: boolean
   status: 'active' | 'inactive'
   pending_action: PendingAction[]
   created_at: number

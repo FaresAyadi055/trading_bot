@@ -129,6 +129,11 @@ takes over and the stop trails up. The dashboard exposes a checkbox next to the 
 it disabled after the schema v8 migration, and editing it applies to an open trade too. Because the floor is persisted
 in the existing `stop`/`restingStop` fields, the live executor replaces the exchange stop automatically.
 
+**Cooldown** (per bot, on by default): after an exit the bot waits 6–48 bars (longer after a stop or a losing streak)
+before it may open a new trade. The **Disable cooldown** checkbox in the create/edit dialog removes that pause; the
+account-level protections (10% cash-drawdown pause, rolling-loss cap, strategy degradation) still apply. Disabling it
+also releases an active cooldown immediately (the counter is simply ignored and expires on its own).
+
 ## Security
 - Plaintext API traffic from public addresses is refused (`FORCE_HTTPS`) and page requests redirect to HTTPS.
   Loopback and private LAN addresses (for example `http://raspberrypi.local:3000`) are exempt. Forwarded headers are

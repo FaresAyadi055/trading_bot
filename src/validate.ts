@@ -37,7 +37,7 @@ function takeProfitPct(v: unknown, issues: Issue[], path = 'takeProfitPct'): num
   return v
 }
 
-export interface CreateInput { name?: string; capital: number; active?: boolean; takeProfitPct?: number; breakeven?: boolean }
+export interface CreateInput { name?: string; capital: number; active?: boolean; takeProfitPct?: number; breakeven?: boolean; noCooldown?: boolean }
 export function parseCreate(b: unknown): CreateInput {
   const issues: Issue[] = []
   if (!isObj(b)) return invalid([{ path: '', message: 'body must be a JSON object' }])
@@ -46,12 +46,13 @@ export function parseCreate(b: unknown): CreateInput {
   if (b.capital === undefined) issues.push({ path: 'capital', message: 'required' }); else out.capital = capital(b.capital, issues)
   if (b.active !== undefined) { if (typeof b.active !== 'boolean') issues.push({ path: 'active', message: 'must be a boolean' }); else out.active = b.active }
   if (b.breakeven !== undefined) { if (typeof b.breakeven !== 'boolean') issues.push({ path: 'breakeven', message: 'must be a boolean' }); else out.breakeven = b.breakeven }
+  if (b.noCooldown !== undefined) { if (typeof b.noCooldown !== 'boolean') issues.push({ path: 'noCooldown', message: 'must be a boolean' }); else out.noCooldown = b.noCooldown }
   if (b.takeProfitPct !== undefined) out.takeProfitPct = takeProfitPct(b.takeProfitPct, issues)
   if (issues.length) invalid(issues)
   return out as CreateInput
 }
 
-export interface UpdateInput { name?: string; capital?: number; when?: When; takeProfitPct?: number | null; breakeven?: boolean }
+export interface UpdateInput { name?: string; capital?: number; when?: When; takeProfitPct?: number | null; breakeven?: boolean; noCooldown?: boolean }
 export function parseUpdate(b: unknown): UpdateInput {
   const issues: Issue[] = []
   if (!isObj(b)) return invalid([{ path: '', message: 'body must be a JSON object' }])
@@ -60,6 +61,7 @@ export function parseUpdate(b: unknown): UpdateInput {
   if (b.capital !== undefined) out.capital = capital(b.capital, issues)
   if (b.when !== undefined) out.when = when(b.when, issues)
   if (b.breakeven !== undefined) { if (typeof b.breakeven !== 'boolean') issues.push({ path: 'breakeven', message: 'must be a boolean' }); else out.breakeven = b.breakeven }
+  if (b.noCooldown !== undefined) { if (typeof b.noCooldown !== 'boolean') issues.push({ path: 'noCooldown', message: 'must be a boolean' }); else out.noCooldown = b.noCooldown }
   if (b.takeProfitPct !== undefined) {
     if (b.takeProfitPct === null) out.takeProfitPct = null
     else out.takeProfitPct = takeProfitPct(b.takeProfitPct, issues)
