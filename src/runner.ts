@@ -5,6 +5,7 @@ import { newDay, stepBot } from './engine'
 import { rt } from './runtime'
 import { applyPending, gcMarketData, getBot, listBots, loadState, neededSymbols, saveBot, saveState, trackSet, writeFx } from './bots'
 import { buildDailySummary } from './summary'
+import { getGlobalMinScore } from './settings'
 import { P } from './params'
 import { newFx, type Candle } from './types'
 
@@ -61,6 +62,8 @@ export function processBot(botId: string, getSeries: SeriesGetter, now = Date.no
   if (!bot || bot.status !== 'active') return
   skipStaleBars(botId, now)
   let { st, last } = loadState(botId)
+  // MODE=test knob: read once so every bar of this pass uses the same threshold (null in live mode).
+  const globalMinScore = getGlobalMinScore()
   for (let guard = 0; guard < 5000; guard++) {
     const track = trackSet(bot, st)
     let next = Infinity
@@ -78,7 +81,7 @@ export function processBot(botId: string, getSeries: SeriesGetter, now = Date.no
     for (const sym of track) { const S = getSeries(sym); const i = S?.idx.get(next); if (S && i !== undefined) rows.set(sym, rowAt(sym, S, i)) }
     const fx = newFx()
     const fresh = next >= lastClosedBar(now) - BAR_MS // replayed history never raises alerts, only trades are reported
-    stepBot(bot, st, rows, next, fx, { now, fresh, live: rt.live })
+    stepBot(bot, st, rows, next, fx, { now, fresh, live: rt.live, globalMinScore })
     if (isDayEndBar(next)) {
       const text = buildDailySummary(bot, st, rows, getSeries, next, lastClose)
       if (fresh) fx.notes.push({ kind: 'daily', text })

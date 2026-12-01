@@ -6,6 +6,7 @@ import { closePosition, newBotState, newDay, takeProfitPrice } from './engine'
 import * as M from './messages'
 import { STATE_NAME, STRATEGY_NAME, P } from './params'
 import { effectiveMinScore } from './strategy'
+import { getGlobalMinScore } from './settings'
 import { rt } from './runtime'
 import { assertAllocatable, assertBacked, recentFree } from './capital'
 import { selectedUniverse } from './universe_store'
@@ -343,7 +344,7 @@ export function botView(b: BotRow) {
     pendingActions: b.pending_action, createdAt: b.created_at, updatedAt: b.updated_at, lastProcessedBar: last,
     tracking: { pulled, paused: b.status === 'active' ? b.assets.filter((s) => !pulled.includes(s)) : [] },
     account: {
-      regime: STATE_NAME[st.regime.state], minScore: effectiveMinScore(st.regime.state, b.assets.length),
+      regime: STATE_NAME[st.regime.state], minScore: effectiveMinScore(st.regime.state, b.assets.length, getGlobalMinScore()),
       cooldownLeft: st.cooldown, paused: st.pauseUntil != null, pauseUntilBar: st.pauseUntil, consecutiveLosses: st.consecutiveLosses,
       peak: st.peak, drawdownPct: st.peak > 0 ? Math.max(0, 1 - basis / st.peak) : 0,
       weekR: st.closedR.filter((x) => x.bar > bar - P.lossWindowBars).reduce((a, x) => a + x.r, 0),

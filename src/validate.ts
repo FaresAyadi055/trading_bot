@@ -85,3 +85,14 @@ export function parseUniverseConfig(b: unknown): { maxAssets: number } {
     return invalid([{ path: 'maxAssets', message: 'must be an integer between 1 and 500' }])
   return { maxAssets: n }
 }
+
+/** `{ minScore }` for the MODE=test global score threshold: 0..1, or null to fall back to the regime table. */
+export function parseScoreConfig(b: unknown): { minScore: number | null } {
+  if (!isObj(b)) return invalid([{ path: '', message: 'body must be a JSON object' }])
+  if (!('minScore' in b) || b.minScore === undefined) return invalid([{ path: 'minScore', message: 'required (0..1, or null to clear)' }])
+  const v = b.minScore
+  if (v === null) return { minScore: null }
+  if (typeof v !== 'number' || !Number.isFinite(v) || v < 0 || v > 1)
+    return invalid([{ path: 'minScore', message: 'must be a number between 0 and 1 (or null to clear)' }])
+  return { minScore: v }
+}

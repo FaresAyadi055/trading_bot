@@ -30,7 +30,12 @@ export function scoreStrategy(strategy: Strat, row: Row, rsPct: number): number 
   return num / den
 }
 
-export function effectiveMinScore(state: number, universeSize: number): number {
+/**
+ * Minimum score a signal must reach. `override` (MODE=test global threshold) replaces the per-regime value when set;
+ * `null`/undefined keeps the regime table (plus the optional universe-size adjustment).
+ */
+export function effectiveMinScore(state: number, universeSize: number, override?: number | null): number {
+  if (override != null && Number.isFinite(override)) return Math.max(0, Math.min(1, override))
   let base = P.regime.table[state]!.minScore
   const adj = P.regime.universeSizeAdjust
   if (adj.enabled && universeSize > adj.reference) base += Math.min(adj.maxAdd, adj.addPerDoubling * Math.log2(universeSize / adj.reference))
@@ -63,8 +68,9 @@ export interface CostMetrics {
 /**
  * Cost gate inputs. `stopDistFrac` must match `sizeEntry()`: the worst-case price risk plus
  * price × slip × stopSlipMult, divided by price. The price risk is hardStopAtr × ATR (the same stop logic for
- * every bot). ATR is in price units, so the division by close is required to make cost and risk
- * comparable.
+ * every bot). ATR is in price units, so the division by close is required to make cost and risk comparable.
+ * The gate deliberately ignores any take-profit: it measures the strategy's standard ATR stop, so a bot's TP
+ * choice cannot make the gate looser (a TP only caps the stop; see `entryStops` in the engine).
  */
 export function costMetrics(row: { symbol: string; close: number; atr14: number; volumeUsdMedian: number }): CostMetrics {
   const slip = slipFor(row.symbol, Number.isFinite(row.volumeUsdMedian) ? row.volumeUsdMedian : 0)

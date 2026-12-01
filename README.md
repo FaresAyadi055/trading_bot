@@ -61,8 +61,8 @@ bun run smoke               # end-to-end: app + worker against a mock Binance an
 ## Strategy and dynamic universe
 - **One strategy: Donchian-40 / EMA200, 1h long-only.** Entry on a 40-bar breakout above the prior 40 highs, close
   above EMA200 (`min_periods=400`), volume between 1.5× and 5× its 20-bar average, and no entry more than 2 ATR above
-  the channel. Initial stop 3 ATR, hard stop 3.5 ATR (resting), trail 3 ATR, stagnation exit at bar 36 if the trade
-  never reached +1R, time stop at 180 bars. Every entry commits the bot's whole cash allocation (the allocation is the
+  the channel. Initial stop 3 ATR, hard stop 3.5 ATR (resting), trail 3 ATR, stagnation exit at bar 24 if the trade
+  never reached +1R, time stop at 48 bars. Every entry commits the bot's whole cash allocation (the allocation is the
   risk budget); the worst-case stop distance (hard stop + 5× stop slippage) defines the loss the position can take.
 - **No manual asset selection.** A dynamic universe filter (`src/universe.ts`) is rebuilt twice a day, at **00:00 and
   11:45 UTC**, using three layers: (1) eligibility from `exchangeInfo` plus Binance's public product metadata (TRADING,
@@ -96,7 +96,9 @@ bun run smoke               # end-to-end: app + worker against a mock Binance an
 ## Dashboard
 `/bot` (alias `/bot/dashboard`): sign in with the access token (exchanged for an HttpOnly session cookie). A **LIVE**
 (red) / **TEST** (amber, paper trading) badge shows the mode. The **universe panel** shows the selected assets, the
-candidate count, the last refresh and the configurable maximum (with a manual refresh button). The **capital panel**
+candidate count, the last refresh and the configurable maximum (with a manual refresh button). In test mode a
+**global score threshold** panel sets one minimum score for every bot and asset (it replaces the per-regime minimum;
+empty = regime table). The **capital panel**
 shows actual capital, allocated, unallocated, USDT free / locked, drift warnings and each bot's share; in test mode it
 also has **+ add test capital** to credit fake USDT. Per bot: equity / P/L, position and strategy, regime and
 protections, analytics and the transaction log.
@@ -111,15 +113,21 @@ capital but switch to whole-cash entries.
 equity readout above it is the base capital (current cash while flat, the entry capital while in a trade) plus the
 selected PnL. The bot exits at market as soon as the position reaches that net target (the threshold is grossed up for
 the exit fee and slippage). Set it to 0 to disable. The threshold is checked intrabar by the 15s price monitor and again
-on every closed bar; editing it also applies to an open trade.
+on every closed bar; editing it also applies to an open trade. **When a take-profit is set it also caps the stop:** the
+hard stop and the initial/trail reference are tightened so the worst-case loss (stop distance + the 5× stop-slippage
+stress) cannot exceed the TP's net profit — a minimum 1:1 payoff. The cost gate is deliberately independent of the TP
+(it always measures the standard 3.5 ATR stop), so a tight TP is allowed; it simply makes the round trip a larger share
+of the smaller realized risk. Only a TP smaller than the stop-slippage stress itself is rejected (the stop would sit at
+or above the fill).
 
-**Stop-to-breakeven** (optional): when enabled, once the trade has seen **+0.5R** of unrealized profit the bot floors
-both the close-based trail and the resting exchange stop at **net breakeven + 0.15 ATR** (net breakeven is the exit
-price that returns the entry cost basis after the exit fee and slippage). Until the trail climbs above that floor the
-exchange stop sits exactly at breakeven; after that the normal `trail − 0.75 ATR` rule takes over and the stop trails
-up. The dashboard exposes a checkbox next to the take-profit control; existing bots keep it disabled after the schema v8
-migration, and editing it applies to an open trade too. Because the floor is persisted in the existing
-`stop`/`restingStop` fields, the live executor replaces the exchange stop automatically.
+**Stop-to-breakeven** (optional): when enabled, the bot floors both the close-based trail and the resting exchange stop
+at **net breakeven + 0.15 ATR** (net breakeven is the exit price that returns the entry cost basis after the exit fee
+and slippage). Without a take-profit the arm is **+0.5R** of unrealized profit, unchanged. With a take-profit the arm is
+**50% of the distance to the TP**, so the stop is protected before the target instead of after it. Until the trail
+climbs above that floor the exchange stop sits exactly at breakeven; after that the normal `trail − 0.75 ATR` rule
+takes over and the stop trails up. The dashboard exposes a checkbox next to the take-profit control; existing bots keep
+it disabled after the schema v8 migration, and editing it applies to an open trade too. Because the floor is persisted
+in the existing `stop`/`restingStop` fields, the live executor replaces the exchange stop automatically.
 
 ## Security
 - Plaintext API traffic from public addresses is refused (`FORCE_HTTPS`) and page requests redirect to HTTPS.
@@ -194,7 +202,7 @@ credentials are absent. `MODE=test` never reads `BINANCE_API_KEY` / `BINANCE_API
 - Live fills differ from the 1h open used by the signal; P/L is booked from the real fill. Stop slippage is stress-tested
   at 5× when computing the worst-case stop distance.
 - After downtime a position is not checked against its close-based trail for the skipped bars (no replay); the
-  resting hard stop and the 180-bar time cap still apply.
+  resting hard stop and the 48-bar time cap still apply.
 - Deactivating / deleting a bot "now" sells the position for real first; if that sell fails the request errors and the
   position stays managed (the sell is retried automatically).
 
@@ -210,7 +218,7 @@ de-duplication, the 24h stats and the 30-day median) is derived from it.
 - **Strategy lengths are in bars, not hours.** Donchian-40, EMA200, ATR14, the 20-bar volume average, the 60-bar
   relative return and the other indicator windows are unchanged, so on 1h they look back 4× less wall-clock time than
   they did on 4h. The risk timers in `src/params.ts` are bar counts too: drawdown pause (42), rolling-loss window (42),
-  cooldowns (6/12/48), degrade freeze (180), time stop (180) and stagnation exit (36) now span 1h bars. Multiply them by
+  cooldowns (6/12/48), degrade freeze (180), time stop (48) and stagnation exit (24) now span 1h bars. Multiply them by
   4 if you want the same wall-clock durations as the 4h version; re-validate before trading real funds either way.
 - **Upgrading an existing database** (schema v10 → v11) is automatic: stored 4h candles and features are dropped
   (the worker re-fetches 1h history), the bar indices inside each bot's state are multiplied by 4 so pauses, freezes

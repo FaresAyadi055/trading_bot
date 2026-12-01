@@ -149,6 +149,19 @@ function universePanel(){
     <div class="row" style="margin-top:6px"><label style="margin:0">Max assets</label><input id="umax" type="number" min="1" max="500" step="1" value="${u.maxAssets}" style="width:90px"><button data-act="universe-save">Save</button>${s?.error?`<span class="dn" style="font-size:12px">${esc(s.error)}</span>`:''}</div>
   </div>`;
 }
+function scorePanel(){
+  if(status?.mode!=='test')return ''; // live mode has no runtime score knob
+  const sc=status?.score||{},cur=sc.globalMin,reg=sc.regimeMin||{};
+  const regTxt=Object.entries(reg).map(([k,v])=>`${esc(k)} ${fmt(v,2)}`).join(' / ');
+  return `<div class="card"><div class="row" style="justify-content:space-between"><strong>Global score threshold <span class="badge test">TEST</span></strong>
+    <span class="mut">one minimum for every bot and asset · ignored in live mode</span></div>
+    <div class="row" style="margin-top:6px">
+      <label style="margin:0">Min score</label>
+      <input id="gmin" type="number" min="0" max="1" step="0.01" inputmode="decimal" placeholder="regime default" value="${cur==null?'':cur}" style="width:110px">
+      <button data-act="score-save">Save</button>${cur==null?'':'<button data-act="score-clear">Reset</button>'}
+      <span class="mut" style="font-size:12px">${cur==null?`regime table in use${regTxt?` (${regTxt})`:''}`:`overriding the regime table with ${fmt(cur,2)}${regTxt?` (was ${regTxt})`:''}`}</span>
+    </div></div>`;
+}
 function botCard(b){
   const eq=mark(b),pnl=eq-b.initialCapital,pct=pnl/b.initialCapital*100;
   const p=b.position,u=p?(prices[p.symbol]??b.lastPrice??p.entryFill)*p.qty-p.entryFill*p.qty:0;
@@ -224,6 +237,7 @@ function render(){
       </div>${status?.workerError?`<div class="dn" style="margin-top:8px;font-size:12px">Last data error: ${esc(status.workerError)}</div>`:''}
     </div>
     ${universePanel()}
+    ${scorePanel()}
     ${capitalPanel()}
     ${bots.map(botCard).join('')||'<div class="card mut">No bots yet. Create one to start trading.</div>'}
   </main>`;
@@ -305,6 +319,8 @@ document.addEventListener('click',async(e)=>{
       ()=>api('POST','/paper/capital',{amount:+dlg.querySelector('#a').value}),'Add capital');
     else if(act==='universe-refresh'){await api('POST','/universe/refresh');refresh()}
     else if(act==='universe-save'){await api('PUT','/universe/config',{maxAssets:+$('#umax').value});refresh()}
+    else if(act==='score-save'){const raw=$('#gmin').value.trim();await api('PUT','/score/config',{minScore:raw===''?null:+raw});refresh()}
+    else if(act==='score-clear'){await api('PUT','/score/config',{minScore:null});refresh()}
     else if(act==='download')download(id);
     else if(act==='toggle'){open.has(id)?open.delete(id):open.add(id);refresh()}
     else if(act==='cancel'){await api('DELETE','/bots/'+id+'/pending/'+type);refresh()}

@@ -6,7 +6,7 @@ import {
   activate, botView, cancelPending, createBot, deactivate, deleteBot, exportBot, gcMarketData, getBot, listBots, need,
   loadState, neededSymbols, referencedSymbols, syncUniverseToBots, updateBot,
 } from './bots'
-import { P, STRATEGY_NAME, STRATEGY_VERSION } from './params'
+import { P, STATE_NAME, STRATEGY_NAME, STRATEGY_VERSION } from './params'
 import { processAll, upsertCandles } from './runner'
 import { flushNotifications, notifyApiFailure } from './notify'
 import { rt } from './runtime'
@@ -16,12 +16,13 @@ import { fetchFree, resetCapitalCache, snapshot } from './capital'
 import { closeBotNow, executeAll, monitorTick } from './live'
 import * as M from './messages'
 import { skipStaleBars } from './runner'
-import { HttpError, parseCreate, parseUniverseConfig, parseUpdate, parseWhen } from './validate'
+import { HttpError, parseCreate, parseScoreConfig, parseUniverseConfig, parseUpdate, parseWhen } from './validate'
 import {
   deselectSymbol, getUniverseMax, markUniverseBar, saveUniverse,
   setUniverseMax, universeRows, universeStatus,
 } from './universe_store'
 import { universeLooksBroken, universeSlotAt, type UniverseRow } from './universe'
+import { getGlobalMinScore, setGlobalMinScore } from './settings'
 
 const app = new Hono<AppEnv>()
 
@@ -190,6 +191,11 @@ app.get('/api/status', (c) => {
     strategies: STRATEGY_NAME, regimeAnchor: P.regimeAnchor, binanceBase: config.dataBase, executionBase: config.executionBase, mode: config.mode, exchange: getExchange().name, live: rt.live,
     auth: c.get('auth'), secure: isSecureRequest(c),
     universe: { selected: uni.selected.length, max: uni.maxAssets, candidates: uni.candidates, updatedAt: uni.updatedAt, updatedBar: uni.updatedBar, progress: getMeta('universe_progress'), error: getMeta('universe_error') },
+    // MODE=test global score threshold (null in live mode) and the regime values it replaces.
+    score: {
+      globalMin: getGlobalMinScore(),
+      regimeMin: Object.fromEntries(Object.entries(P.regime.table).map(([k, v]) => [STATE_NAME[Number(k)] ?? k, v.minScore])),
+    },
     symbolsTracked: tracked, symbolsPulled: pulled, symbolsPaused: tracked.filter((s) => !pulled.includes(s)),
     workerLastCycle: Number(getMeta('worker_last_cycle') ?? 0) || null, workerError: getMeta('worker_error'),
     lastProcessedAt: Number(getMeta('last_processed_at') ?? 0) || null, candles: last, telegram: !!(config.telegramToken && config.telegramChatId),
@@ -208,6 +214,15 @@ app.put('/api/universe/config', async (c) => {
 app.post('/api/universe/refresh', (c) => {
   const started = refreshUniverse(true)
   return c.json({ started }, started ? 202 : 409)
+})
+/**
+ * MODE=test only: one minimum score for every bot and asset, overriding the per-regime table. `null` clears it.
+ * Applied on the next evaluated bar; open positions are unaffected.
+ */
+app.put('/api/score/config', async (c) => {
+  if (config.mode !== 'test') throw new HttpError(400, 'global_score_threshold_is_test_mode_only')
+  const { minScore } = parseScoreConfig(await body(c))
+  return c.json({ minScore: setGlobalMinScore(minScore) })
 })
 app.get('/api/capital', async (c) => {
   try { return c.json(await snapshot(c.req.query('fresh') === '1')) }

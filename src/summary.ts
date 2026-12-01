@@ -7,6 +7,7 @@ import { P, STATE_NAME } from './params'
 import { newDay } from './engine'
 import { barIndex } from './time'
 import { effectiveMinScore } from './strategy'
+import { getGlobalMinScore } from './settings'
 import { universeFunnel, universeRows } from './universe_store'
 import type { BotRow, BotState } from './types'
 
@@ -92,7 +93,7 @@ export function buildDailySummary(bot: BotRow, st: BotState, rows: Map<string, R
     '',
     `Status: ${bot.status} · ${position}`,
     `Equity ${M.fmt(equity)} USDT · P/L ${M.sgn(pnl)} (${M.sgn((pnl / bot.initial_capital) * 100)}%) · cash ${M.fmt(bot.cash)}`,
-    `Regime ${STATE_NAME[st.regime.state]} (min score ${M.fmt(effectiveMinScore(st.regime.state, bot.assets.length))}) · ${lossWindowLabel} R ${M.sgn(weekR)}`,
+    `Regime ${STATE_NAME[st.regime.state]} (min score ${M.fmt(effectiveMinScore(st.regime.state, bot.assets.length, getGlobalMinScore()))}) · ${lossWindowLabel} R ${M.sgn(weekR)}`,
     flags.length ? `Protections: ${flags.join(', ')}` : 'Protections: none active',
     bot.pending_action.length ? `Scheduled: ${bot.pending_action.map((a) => a.type.replace('_', ' ')).join(', ')} after exit` : '',
     '',

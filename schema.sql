@@ -25,7 +25,7 @@
 --   ~ candles / symbol_features are cleared (4h data), bar indices in bot_state are multiplied by 4, the universe is rescanned
 --   meta keys used: worker_last_cycle, last_processed_at, worker_error, schema_version,
 --   universe_max_assets, universe_updated_at, universe_updated_bar, universe_slot, universe_total_symbols,
---   universe_eligible_symbols, universe_progress, universe_error.
+--   universe_eligible_symbols, universe_progress, universe_error, score_min_test (MODE=test global score threshold).
 -- The real account balance is never stored: the capital ledger (src/capital.ts) reads it from the exchange on demand.
 -- The paper tables are the exception: in MODE=test they hold the simulated account of the `data-test/` database copy.
 -- Constant-size tables: candles (rolling window per symbol), symbol_features (1 row / symbol), meta.

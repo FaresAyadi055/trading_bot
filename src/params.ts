@@ -31,13 +31,16 @@ export const P = {
     trailAtr: 3.0,
     /** Resting stop = max(hardStop, trailStop - 0.75 ATR), refreshed every scan. */
     restingTrailAtr: 0.75,
-    /** Optional per bot: once maxUnrealizedR reaches `atR`, floor both stops at net breakeven + `bufferAtr` ATR. */
-    breakeven: { atR: 0.5, bufferAtr: 0.15 },
+    /**
+     * Optional per bot: floor both stops at net breakeven + `bufferAtr` ATR once the trade is protected. Without a
+     * take-profit the arm is `atR` of the initial-stop distance; with one it is `tpArmFraction` of the TP distance.
+     */
+    breakeven: { atR: 0.5, bufferAtr: 0.15, tpArmFraction: 0.5 },
     /** Safety valve: free the slot if the trade never reached +1R by this bar. */
-    stagnationBars: 36,
+    stagnationBars: 24,
     stagnationMinR: 1.0,
   },
-  maxHoldBars: 180,
+  maxHoldBars: 48,
 
   score: {
     breakoutCapAtr: 1.0,

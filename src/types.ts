@@ -11,9 +11,9 @@ export interface Position {
   entryFill: number
   qty: number
   notional: number         // USDT spent (cost basis, fee included)
-  initialStop: number      // entry - 3.0 ATR14
+  initialStop: number      // entry - 3.0 ATR14 (capped when a take-profit requires a 1:1 risk/reward)
   stop: number             // current trail stop (close-based trail exit level; never loosened)
-  hardStop: number         // entry - 3.5 ATR14, the intrabar hard stop
+  hardStop: number         // entry - 3.5 ATR14, or the TP-capped stop when that is tighter (intrabar hard stop)
   restingStop: number      // max(hardStop, stop - 0.75 ATR), the level resting on Binance
   stopOrderId?: string | null
   stopOrderPlaced?: number // stop price of the order currently resting on the exchange
