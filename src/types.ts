@@ -1,8 +1,12 @@
 import type { Strat } from './params'
+import type { TrailState } from './trail'
 export type { Strat }
 /** Any Binance spot USDT pair, e.g. "BTCUSDT", "PEPEUSDT". */
 export type Symbol = string
 export interface Candle { t: number; o: number; h: number; l: number; c: number; v: number }
+
+/** Stop model per bot: the classic 1h ATR trail, or the 1s dynamic range trail (bot/TRAIL_PLAN.md). */
+export type TrailMode = 'classic' | 'dynamic'
 
 export interface Position {
   symbol: Symbol
@@ -11,19 +15,23 @@ export interface Position {
   entryFill: number
   qty: number
   notional: number         // USDT spent (cost basis, fee included)
-  initialStop: number      // entry - 3.0 ATR14 (capped when a take-profit requires a 1:1 risk/reward)
-  stop: number             // current trail stop (close-based trail exit level; never loosened)
-  hardStop: number         // entry - 3.5 ATR14, or the TP-capped stop when that is tighter (intrabar hard stop)
-  restingStop: number      // max(hardStop, stop - 0.75 ATR), the level resting on Binance
+  initialStop: number      // classic: entry - 3.0 ATR14; dynamic: entry - 2.0 ATR14 (B0)
+  stop: number             // current trail stop (never loosened)
+  hardStop: number         // classic: entry - 3.5 ATR14; dynamic: the initial 2 ATR stop
+  restingStop: number      // level resting on Binance (classic: max(hardStop, stop - 0.75 ATR); dynamic: trail.s)
   stopOrderId?: string | null
   stopOrderPlaced?: number // stop price of the order currently resting on the exchange
   highestClose: number
   highestHigh: number
   ratcheted: boolean
   barsHeld: number
-  riskUsdt: number         // qty * worst-case stop distance (hard stop + stop slippage)
+  riskUsdt: number         // qty * worst-case stop distance (stop + stop slippage)
   maxUnrealizedR: number   // best unrealized R seen, for the stagnation exit
   slip: number             // entry/exit slippage used by the simulated path
+  /** Dynamic mode only: the 1s trail state (persisted path-dependent fields). */
+  trail?: TrailState
+  /** Dynamic mode only: ATR14 frozen at entry (also used when switching modes mid-trade). */
+  atrAtEntry?: number
 }
 
 export interface PendingOrder {
@@ -77,6 +85,8 @@ export interface BotRow {
   breakeven: boolean
   /** 1 = skip the post-exit cooldown; new entries are not blocked after a stop or a losing streak. */
   no_cooldown: boolean
+  /** Stop model: classic 1h ATR trail, or the 1s dynamic range trail. New bots default to dynamic. */
+  trail_mode: TrailMode
   status: 'active' | 'inactive'
   pending_action: PendingAction[]
   created_at: number

@@ -103,9 +103,9 @@ export const config = {
 
   // ---- HTTP hardening (src/security.ts) ----
   /** Honour X-Forwarded-* / CF-Connecting-IP. Defaults to on with the tunnel, off otherwise. */
-  trustProxy: process.env.TRUST_PROXY !== undefined ? process.env.TRUST_PROXY === '1' : tunnel,
+  trustProxy: process.env.TRUST_PROXY?.trim() ? flag(process.env.TRUST_PROXY) : tunnel,
   /** Refuse plaintext API traffic. Default on; set FORCE_HTTPS=0 only on a trusted LAN. */
-  forceHttps: process.env.FORCE_HTTPS !== '0',
+  forceHttps: process.env.FORCE_HTTPS?.trim() ? flag(process.env.FORCE_HTTPS) : true,
   /** Optional separate key for signing session cookies (defaults to the access token). */
   sessionSecret: process.env.SESSION_SECRET ?? '',
   /**

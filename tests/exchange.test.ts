@@ -58,6 +58,54 @@ test('cancelOrder does not swallow an already-filled stop (the caller must recon
   await expect(ex.cancelOrder('BTCUSDT', '9')).rejects.toMatchObject({ code: -2011 })
 })
 
+test('an ambiguous order is recovered with its commission from myTrades', async () => {
+  const { SpotExchange, ExchangeError } = await import('../src/exchange')
+  const ex = new SpotExchange()
+  let posted = 0
+  ;(ex as any).c = {
+    call: async (method: string, path: string, params: any) => {
+      if (path === '/api/v3/exchangeInfo') return filters()
+      if (path === '/api/v3/order' && method === 'POST') { posted++; throw new ExchangeError('timeout', 0, null, true) }
+      if (path === '/api/v3/order' && method === 'GET') {
+        expect(params.origClientOrderId).toBe('tb1b123')
+        return { symbol: 'BTCUSDT', side: 'BUY', orderId: 21, status: 'FILLED', executedQty: '1', cummulativeQuoteQty: '100' }
+      }
+      if (path === '/api/v3/myTrades') return [{ commissionAsset: 'BTC', commission: '0.001' }]
+      throw new Error(`unexpected ${path}`)
+    },
+  }
+
+  const f = await ex.buy('BTCUSDT', 100, { clientId: 'tb1b123' })
+  expect(posted).toBe(1) // never re-sends
+  expect(f.qty).toBeCloseTo(0.999, 10) // base fee deducted like the normal path
+  expect(f.feeUsdt).toBeCloseTo(0.1, 10)
+  expect(f.usdt).toBeCloseTo(100, 10)
+})
+
+test('the STOP_LOSS_LIMIT fallback recovers by its own client id', async () => {
+  const { SpotExchange, ExchangeError } = await import('../src/exchange')
+  const ex = new SpotExchange()
+  let getClientId = ''
+  ;(ex as any).c = {
+    call: async (method: string, path: string, params: any) => {
+      if (path === '/api/v3/exchangeInfo') return filters()
+      if (path === '/api/v3/order' && method === 'POST') {
+        if (params.type === 'STOP_LOSS') throw new ExchangeError('rejected', 400, -1)
+        throw new ExchangeError('timeout', 0, null, true) // the fallback order may exist
+      }
+      if (path === '/api/v3/order' && method === 'GET') {
+        getClientId = params.origClientOrderId
+        return { symbol: 'BTCUSDT', side: 'SELL', orderId: 22, status: 'NEW', executedQty: '0', cummulativeQuoteQty: '0' }
+      }
+      throw new Error(`unexpected ${path}`)
+    },
+  }
+
+  const o = await ex.placeStop('BTCUSDT', 1, 90, { clientId: 'tb1sabc' })
+  expect(getClientId).toBe('tb1sabcL')
+  expect(o.orderRef).toBe('22')
+})
+
 const filters = (step = '0.00001000', tick = '0.01000000', minNotional = '5.00000000', minQty = '0.00001000') => ({
   symbols: [{
     symbol: 'BTCUSDT',

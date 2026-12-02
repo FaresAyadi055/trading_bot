@@ -6,6 +6,7 @@ import type { Row } from './features'
 import * as M from './messages'
 import { BEAR, P, slipFor, type Strat } from './params'
 import { crossSection, effectiveMinScore, evaluateSymbol, rankCmp, regimeName, regimeUpdate, type Blocked, type BlockReason, type Pick } from './strategy'
+import { applyFloor, newTrail } from './trail'
 import type { BotRow, BotState, DayLog, Fx, Position } from './types'
 
 const DAY_LINES_MAX = 40
@@ -27,7 +28,7 @@ export interface StepOpts {
   now: number; fresh: boolean; live?: boolean
 }
 /** An executed order as reported by the exchange layer. */
-export interface RealFill { qty: number; usdt: number; feeUsdt: number; orderRef: string }
+export interface RealFill { qty: number; usdt: number; feeUsdt: number; orderRef: string; seedCloses?: number[] }
 const note = (fx: Fx, o: StepOpts, always: boolean, kind: string, text: string, strategy?: string) => { if (always || o.fresh) fx.notes.push({ kind, strategy: strategy ?? null, text }) }
 const dayLine = (st: BotState, line: string) => { if (st.day.lines.length < DAY_LINES_MAX) st.day.lines.push(line) }
 
@@ -116,10 +117,18 @@ function entryStops(bot: BotRow, pend: NonNullable<BotState['pending']>, fill: n
   const slip = pend.slip ?? P.slip.mid
   const atr = pend.atr!
   const { profitFrac, stressFrac } = tpRiskBudget(bot, slip)
+  const slipStress = fill * stressFrac
+  if (bot.trail_mode === 'dynamic') {
+    // The dynamic model owns the risk: a 2 ATR initial / hard stop. The take-profit target is only a
+    // profit exit and no longer shrinks the stop (bot/TRAIL_PLAN.md §7.4).
+    const b0 = P.trail.stopAtr * atr
+    const stopDist = b0 + slipStress
+    if (!(stopDist > 0) || !(b0 > 0)) return { ok: false, why: 'bad stop distance' }
+    return { ok: true, stop: fill - b0, hard: fill - b0, stopDist }
+  }
   // The 5x stop-slippage stress is part of the risk, so reserve it before sizing the stop.
   const room = (profitFrac - stressFrac) * fill
   if (profitFrac !== Infinity && !(room > 0)) return { ok: false, why: 'take-profit too close to cover the stop slippage' }
-  const slipStress = fill * stressFrac
   const atrHard = P.A.hardStopAtr * atr
   const hardDist = Math.min(atrHard, room)           // the actual risk distance
   const stopDist = hardDist + slipStress
@@ -167,13 +176,17 @@ export function breakevenPrice(pos: Position): number {
 
 /** Book an opened position (shared by the simulated fill and the real exchange fill). */
 function openPosition(bot: BotRow, st: BotState, fx: Fx, o: StepOpts, t: number, pend: NonNullable<BotState['pending']>,
-  p: { fill: number; notional: number; qty: number; fee: number; stop: number; hard: number; stopDist: number; high: number; close: number; slip: number; orderRef?: string }) {
+  p: { fill: number; notional: number; qty: number; fee: number; stop: number; hard: number; stopDist: number; high: number; close: number; slip: number; orderRef?: string; seedCloses?: number[] }) {
   bot.cash -= p.notional
+  const dynamic = bot.trail_mode === 'dynamic'
+  const atr = pend.atr!
+  const trail = dynamic ? newTrail(p.fill, atr, p.seedCloses ?? []) : undefined
   st.position = {
     symbol: pend.symbol, strategy: pend.strategy, entryTs: t, entryFill: p.fill, qty: p.qty, notional: p.notional,
-    initialStop: p.stop, stop: p.stop, hardStop: p.hard, restingStop: p.hard, stopOrderId: null,
+    initialStop: p.stop, stop: p.stop, hardStop: dynamic ? p.stop : p.hard,
+    restingStop: dynamic ? p.stop : p.hard, stopOrderId: null,
     highestClose: p.close, highestHigh: p.high, ratcheted: false, barsHeld: 1, riskUsdt: p.qty * p.stopDist,
-    maxUnrealizedR: 0, slip: p.slip,
+    maxUnrealizedR: 0, slip: p.slip, trail, atrAtEntry: dynamic ? atr : undefined,
   }
   inc(st.counters, 'executedA')
   fx.tx.push({
@@ -205,10 +218,13 @@ export function applyLiveEntry(bot: BotRow, st: BotState, fx: Fx, o: StepOpts, t
   // Same capped stops as the simulated path. The pre-buy sizeEntry() check already ran at the reference price;
   // the cost gate is a pre-trade filter on the standard ATR stop and is not involved here.
   const z = entryStops(bot, pend, fill)
-  const stop = z.ok ? z.stop : fill - P.A.stopAtr * pend.atr!
-  const hard = z.ok ? z.hard : fill - P.A.hardStopAtr * pend.atr!
+  const dynamic = bot.trail_mode === 'dynamic'
+  const fallback = dynamic ? P.trail.stopAtr : P.A.stopAtr
+  const fallbackHard = dynamic ? P.trail.stopAtr : P.A.hardStopAtr
+  const stop = z.ok ? z.stop : fill - fallback * pend.atr!
+  const hard = z.ok ? z.hard : fill - fallbackHard * pend.atr!
   const stopDist = z.ok ? z.stopDist : (fill - hard) + fill * slip * P.stopSlipMult
-  openPosition(bot, st, fx, o, t, pend, { fill, notional: real.usdt, qty: real.qty, fee: real.feeUsdt, stop, hard, stopDist, high: fill, close: fill, slip, orderRef: real.orderRef })
+  openPosition(bot, st, fx, o, t, pend, { fill, notional: real.usdt, qty: real.qty, fee: real.feeUsdt, stop, hard, stopDist, high: fill, close: fill, slip, orderRef: real.orderRef, seedCloses: real.seedCloses })
 }
 
 function manage(bot: BotRow, st: BotState, fx: Fx, o: StepOpts, i: number, t: number, row: Row | undefined) {
@@ -217,9 +233,14 @@ function manage(bot: BotRow, st: BotState, fx: Fx, o: StepOpts, i: number, t: nu
   const { open: op, high: h, low: l, close: c } = row
   const atr = row.atr14
 
-  // 1. resting stop (exchange-side in live, intrabar in the simulated path), resolved before anything else
-  if (Number.isFinite(pos.restingStop) && l <= pos.restingStop) {
-    const level = op <= pos.restingStop ? op : pos.restingStop
+  // 1. resting stop (exchange-side in live, intrabar in the simulated path), resolved before anything else.
+  // Dynamic mode must NOT test the 1h low against the current trail S: the 1s service has already ratcheted
+  // S above lows that printed earlier in the same hour, which would book a false stop at the close. The
+  // initial 2 ATR stop is the only level valid for the whole bar; the 1s engine and the 15s REST monitor
+  // cover the ratcheted levels.
+  const intrabarStop = bot.trail_mode === 'dynamic' && pos.trail ? pos.initialStop : pos.restingStop
+  if (Number.isFinite(intrabarStop) && l <= intrabarStop) {
+    const level = op <= intrabarStop ? op : intrabarStop
     closePosition(bot, st, fx, o, i, t, level * (1 - pos.slip * P.stopSlipMult), pos.ratcheted ? 'STOP' : 'HARD_STOP')
     return
   }
@@ -247,22 +268,32 @@ function manage(bot: BotRow, st: BotState, fx: Fx, o: StepOpts, i: number, t: nu
   const rHigh = (pos.highestHigh - pos.entryFill) / (pos.entryFill - pos.initialStop)
   if (Number.isFinite(rHigh)) pos.maxUnrealizedR = Math.max(pos.maxUnrealizedR, rHigh)
 
-  // Optional stop-to-breakeven: with a take-profit the arm is `tpArmFraction` of the way to it, so the stop is
-  // protected before the target; without one it stays `atR` of unrealized R, measured on the initial-stop distance.
-  // Flooring the resting stop too is what makes it intrabar protection; once the trail climbs above
-  // breakeven + the ATR buffer, the normal `stop - 0.75 ATR` rule takes over and the stop trails up.
-  const beArmed = bot.breakeven && (tp != null
-    ? pos.highestHigh >= pos.entryFill + P.A.breakeven.tpArmFraction * (tp - pos.entryFill)
-    : pos.maxUnrealizedR >= P.A.breakeven.atR)
-  const be = beArmed ? breakevenPrice(pos) + P.A.breakeven.bufferAtr * atr : null
+  // Dynamic mode: the 1s trail (src/trail_service.ts) owns the stop. The 1h bar only supplies the
+  // intrabar low backstop above (already checked) and the floor for the kill switch / bear tightening.
+  // It must not re-ratchet from the 1h close: that is the classic ATR model.
+  const dynamic = bot.trail_mode === 'dynamic' && !!pos.trail
+  if (dynamic) {
+    pos.stop = pos.trail!.s
+    pos.restingStop = Math.max(pos.restingStop, pos.stop)
+    pos.ratcheted = pos.stop > pos.initialStop
+  } else {
+    // Optional stop-to-breakeven: with a take-profit the arm is `tpArmFraction` of the way to it, so the stop is
+    // protected before the target; without one it stays `atR` of unrealized R, measured on the initial-stop distance.
+    // Flooring the resting stop too is what makes it intrabar protection; once the trail climbs above
+    // breakeven + the ATR buffer, the normal `stop - 0.75 ATR` rule takes over and the stop trails up.
+    const beArmed = bot.breakeven && (tp != null
+      ? pos.highestHigh >= pos.entryFill + P.A.breakeven.tpArmFraction * (tp - pos.entryFill)
+      : pos.maxUnrealizedR >= P.A.breakeven.atR)
+    const be = beArmed ? breakevenPrice(pos) + P.A.breakeven.bufferAtr * atr : null
 
-  const trail = pos.highestClose - P.A.trailAtr * atr
-  if (Number.isFinite(trail)) pos.stop = Math.max(pos.stop, trail)
-  if (be != null) pos.stop = Math.max(pos.stop, be)
-  const resting = Math.max(pos.hardStop, pos.stop - P.A.restingTrailAtr * atr, be ?? -Infinity)
-  if (Number.isFinite(resting) && resting > pos.restingStop) {
-    pos.restingStop = resting
-    pos.ratcheted = pos.restingStop > pos.hardStop
+    const trail = pos.highestClose - P.A.trailAtr * atr
+    if (Number.isFinite(trail)) pos.stop = Math.max(pos.stop, trail)
+    if (be != null) pos.stop = Math.max(pos.stop, be)
+    const resting = Math.max(pos.hardStop, pos.stop - P.A.restingTrailAtr * atr, be ?? -Infinity)
+    if (Number.isFinite(resting) && resting > pos.restingStop) {
+      pos.restingStop = resting
+      pos.ratcheted = pos.restingStop > pos.hardStop
+    }
   }
 
   // 3. kill switch, time cap, regime tightening
@@ -271,7 +302,10 @@ function manage(bot: BotRow, st: BotState, fx: Fx, o: StepOpts, i: number, t: nu
     if (rNow < P.kill.rNowMin) { closePosition(bot, st, fx, o, i, t, c * (1 - pos.slip), 'KILL'); return }
     const ks = c - P.kill.tightenAtr * atr
     if (Number.isFinite(ks) && ks > pos.stop) {
-      pos.stop = ks
+      if (dynamic) applyFloor(pos.trail!, ks)
+      pos.stop = dynamic ? pos.trail!.s : ks
+      if (dynamic) pos.restingStop = Math.max(pos.restingStop, pos.stop)
+      pos.ratcheted = pos.stop > pos.initialStop
       inc(st.counters, 'killTighten')
       fx.events.push({ ts: o.now, kind: 'stop_tightened', symbol: pos.symbol, detail: `kill switch: stop -> ${ks}` })
       note(fx, o, false, 'tighten', M.msgTighten(bot, pos.symbol, pos.strategy, ks, t), pos.strategy)
@@ -281,7 +315,12 @@ function manage(bot: BotRow, st: BotState, fx: Fx, o: StepOpts, i: number, t: nu
   if (pos.barsHeld >= P.maxHoldBars) { closePosition(bot, st, fx, o, i, t, c * (1 - pos.slip), 'TIME'); return }
   if (P.regime.tightenOnBear && st.regime.state === BEAR) {
     const rs = c - P.regime.tightenAtrMult * atr
-    if (Number.isFinite(rs) && rs > pos.stop) pos.stop = rs
+    if (Number.isFinite(rs) && rs > pos.stop) {
+      if (dynamic) applyFloor(pos.trail!, rs)
+      pos.stop = dynamic ? pos.trail!.s : rs
+      if (dynamic) pos.restingStop = Math.max(pos.restingStop, pos.stop)
+      pos.ratcheted = pos.stop > pos.initialStop
+    }
   }
   // 4. stagnation: free the slot if the trade never reached +1R by bar P.A.stagnationBars
   if (pos.barsHeld >= P.A.stagnationBars && pos.maxUnrealizedR < P.A.stagnationMinR) {

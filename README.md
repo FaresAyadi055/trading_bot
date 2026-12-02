@@ -61,9 +61,11 @@ bun run smoke               # end-to-end: app + worker against a mock Binance an
 ## Strategy and dynamic universe
 - **One strategy: Donchian-40 / EMA200, 1h long-only.** Entry on a 40-bar breakout above the prior 40 highs, close
   above EMA200 (`min_periods=400`), volume between 1.5× and 5× its 20-bar average, and no entry more than 2 ATR above
-  the channel. Initial stop 3 ATR, hard stop 3.5 ATR (resting), trail 3 ATR, stagnation exit at bar 24 if the trade
-  never reached +1R, time stop at 48 bars. Every entry commits the bot's whole cash allocation (the allocation is the
-  risk budget); the worst-case stop distance (hard stop + 5× stop slippage) defines the loss the position can take.
+  the channel. Every bot picks a stop model. **Classic:** initial stop 3 ATR, hard stop 3.5 ATR (resting), trail 3 ATR.
+  **Dynamic** (the default for new bots): 2 ATR initial stop trailed on closed 1s klines while the 1h ATR still defines
+  the risk unit. Both keep the stagnation exit at bar 24 if the trade never reached +1R and the time stop at 48 bars.
+  Every entry commits the bot's whole cash allocation (the allocation is the risk budget); the worst-case stop distance
+  (stop + 5× stop slippage) defines the loss the position can take.
 - **No manual asset selection.** A dynamic universe filter (`src/universe.ts`) is rebuilt twice a day, at **00:00 and
   11:45 UTC**, using three layers: (1) eligibility from `exchangeInfo` plus Binance's public product metadata (TRADING,
   USDT quote, spot, no `Monitoring`- or `bStocks`-tagged, stable, leveraged or wrapped assets; `Seed` listings are
@@ -102,30 +104,40 @@ also has **+ add test capital** to credit fake USDT. Per bot: equity / P/L, posi
 protections, analytics and the transaction log.
 
 **Capital allocation is the risk.** Every bot commits its entire cash balance on each entry — there is no separate
-risk-percentage budget or position cap. The capital allocated to a bot is therefore what is at stake: the 3.5 ATR hard
-stop (with the 5× stop-slippage stress) determines the actual worst-case loss of the trade. Only allocate capital that
-is meant to be fully exposed. The schema v9 upgrade removes the old per-bot override flag; existing bots keep their
-capital but switch to whole-cash entries.
+risk-percentage budget or position cap. The capital allocated to a bot is therefore what is at stake: the initial stop
+(classic: 3 ATR initial / 3.5 ATR hard; dynamic: 2 ATR initial; both plus the 5× stop-slippage stress) determines the
+actual worst-case loss of the trade. Only allocate capital that is meant to be fully exposed. The schema v9 upgrade
+removes the old per-bot override flag; existing bots keep their capital but switch to whole-cash entries.
 
 **Take-profit** (optional): a PnL threshold as a percentage of the entry capital. The dashboard shows a slider; the
 equity readout above it is the base capital (current cash while flat, the entry capital while in a trade) plus the
 selected PnL. The bot exits at market as soon as the position reaches that net target (the threshold is grossed up for
 the exit fee and slippage). Set it to 0 to disable. The threshold is checked intrabar by the 15s price monitor and again
-on every closed bar; editing it also applies to an open trade. **When a take-profit is set it also caps the stop:** the
+on every closed bar; editing it also applies to an open trade. **On classic bots a take-profit also caps the stop:** the
 hard stop and the initial/trail reference are tightened so the worst-case loss (stop distance + the 5× stop-slippage
-stress) cannot exceed the TP's net profit — a minimum 1:1 payoff. The cost gate is deliberately independent of the TP
-(it always measures the standard 3.5 ATR stop), so a tight TP is allowed; it simply makes the round trip a larger share
-of the smaller realized risk. Only a TP smaller than the stop-slippage stress itself is rejected (the stop would sit at
-or above the fill).
+stress) cannot exceed the TP's net profit — a minimum 1:1 payoff. Dynamic bots keep the 2 ATR stop; the TP is only a
+profit exit there. The cost gate is deliberately independent of the TP (it always measures the standard 3.5 ATR stop),
+so a tight TP is allowed; it simply makes the round trip a larger share of the realized risk. On classic bots only a TP
+smaller than the stop-slippage stress itself is rejected (the stop would sit at or above the fill).
 
-**Stop-to-breakeven** (optional): when enabled, the bot floors both the close-based trail and the resting exchange stop
-at **net breakeven + 0.15 ATR** (net breakeven is the exit price that returns the entry cost basis after the exit fee
-and slippage). Without a take-profit the arm is **+0.5R** of unrealized profit, unchanged. With a take-profit the arm is
-**50% of the distance to the TP**, so the stop is protected before the target instead of after it. Until the trail
-climbs above that floor the exchange stop sits exactly at breakeven; after that the normal `trail − 0.75 ATR` rule
-takes over and the stop trails up. The dashboard exposes a checkbox next to the take-profit control; existing bots keep
-it disabled after the schema v8 migration, and editing it applies to an open trade too. Because the floor is persisted
-in the existing `stop`/`restingStop` fields, the live executor replaces the exchange stop automatically.
+**Stop-to-breakeven** (optional, classic bots only): when enabled, the bot floors both the close-based trail and the
+resting exchange stop at **net breakeven + 0.15 ATR** (net breakeven is the exit price that returns the entry cost basis
+after the exit fee and slippage). Without a take-profit the arm is **+0.5R** of unrealized profit, unchanged. With a
+take-profit the arm is **50% of the distance to the TP**, so the stop is protected before the target instead of after
+it. Until the trail climbs above that floor the exchange stop sits exactly at breakeven; after that the normal
+`trail − 0.75 ATR` rule takes over and the stop trails up. The dashboard exposes a checkbox next to the take-profit
+control; existing bots keep it disabled after the schema v8 migration, and editing it applies to an open trade too.
+Because the floor is persisted in the existing `stop`/`restingStop` fields, the live executor replaces the exchange stop
+automatically. Dynamic bots ignore this flag: their 1s tightening already subsumes it.
+
+**Dynamic range trail** (per bot; new bots default, existing bots stay classic after the v13 migration): a 2 ATR
+initial stop trailed on **closed 1s klines** from Binance. A new close high banks a slack-limited part of the gain,
+a down close below entry tightens toward entry with volatility-scaled intensity, and the band never exceeds 2 ATR. The
+exchange resting stop is moved to the trail `S` by the normal 15s reconciliation; the 1s path never places an order
+itself, it writes the exit intent and calls the live executor. A blind feed (gap/stale/down) stops trailing, and a
+dynamic entry is dropped with `feed_unhealthy` unless one REST resync can restore the feed. A restart older than an
+hour is checked against 1m klines for a missed stop before the last window is replayed. Switching models mid-trade
+keeps the tighter stop and seeds the trail from the live ATR; the 3.5 ATR cost gate applies to both models.
 
 **Cooldown** (per bot, on by default): after an exit the bot waits 6–48 bars (longer after a stop or a losing streak)
 before it may open a new trade. The **Disable cooldown** checkbox in the create/edit dialog removes that pause; the

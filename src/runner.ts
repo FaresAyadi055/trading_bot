@@ -87,8 +87,8 @@ export function processBot(botId: string, getSeries: SeriesGetter, now = Date.no
     // atomic per-bar persistence -> crash safe; last_processed_bar prevents duplicate processing
     tx(() => { saveBot(bot); saveState(bot.id, st, last); writeFx(bot.id, fx) })
   }
-  killCheck(botId)
   applyPending(botId, now)
+  killCheck(botId)
 }
 
 /**

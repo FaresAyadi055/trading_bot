@@ -13,8 +13,25 @@ export interface FeedHooks {
   onBars(symbol: string, bars: ClosedBar[]): void
   /** Health changed for a symbol. */
   onHealth?(symbol: string, health: FeedHealth): void
+  /** A restart covered more than the 1s window with 1m klines; the service checks for a blind stop breach. */
+  onGap?(symbol: string, gap: { from: number; to: number; low: number; high: number; lastClose: number }): void
   /** Non-fatal transport/backfill problem, for logging. */
   onError?(symbol: string, message: string): void
+}
+
+/** The small surface the trail service needs; tests can supply a fake. */
+export interface FeedLike {
+  /** `lastBarTs` seeds the guard so the backfill starts where the persisted trail left off. */
+  acquire(symbol: string, lastBarTs?: number | null): void
+  release(symbol: string): void
+  health(symbol: string): FeedHealth
+  /** Last price seen on the socket (partial bar included), or null when the socket is down. */
+  price(symbol: string): number | null
+  /** Last `n` closed 1s closes (oldest first), for seeding a new trail at entry. */
+  closes(symbol: string, n?: number): number[]
+  ensureHealthy(symbol: string, timeoutMs?: number): Promise<boolean>
+  symbols(): string[]
+  closeAll(): void
 }
 
 export interface FeedOpts {
@@ -46,11 +63,17 @@ interface Entry {
   backfillTries: number
   closed: boolean
   lastHealth: FeedHealth
+  /** Latest price seen on this socket, partial bars included. Cleared on disconnect. */
+  lastPrice: number | null
+  /** Recent closed 1s closes (oldest first), used to seed a trail window at entry. */
+  recentCloses: number[]
+  /** Resume hint from the persisted trail; null when this is a fresh subscription. */
+  seedLastBarTs: number | null
 }
 
 const delay = (ms: number) => new Promise((r) => setTimeout(r, ms))
 
-export class FeedManager {
+export class FeedManager implements FeedLike {
   private entries = new Map<string, Entry>()
   private hooks: FeedHooks
   private wsBase: string
@@ -75,7 +98,7 @@ export class FeedManager {
   }
 
   /** Subscribe a symbol. Ref-counted: repeated calls for the same symbol share one socket. */
-  acquire(symbol: string): void {
+  acquire(symbol: string, lastBarTs?: number | null): void {
     const existing = this.entries.get(symbol)
     if (existing) { existing.refs++; return }
     const entry: Entry = {
@@ -97,6 +120,9 @@ export class FeedManager {
       backfillTries: 0,
       closed: false,
       lastHealth: 'down',
+      lastPrice: null,
+      recentCloses: [],
+      seedLastBarTs: Number.isFinite(lastBarTs as number) && (lastBarTs as number) > 0 ? (lastBarTs as number) : null,
     }
     this.entries.set(symbol, entry)
     entry.watchdog = setInterval(() => this.tick(entry), this.opts.watchdogMs)
@@ -116,6 +142,17 @@ export class FeedManager {
     return this.entries.get(symbol)?.guard.health(this.now()) ?? 'down'
   }
 
+  /** Latest socket price (partial bar included) or null when no fresh tick is available. */
+  price(symbol: string): number | null {
+    return this.entries.get(symbol)?.lastPrice ?? null
+  }
+
+  /** Last `n` closed 1s closes (oldest first); empty when the feed has no window yet. */
+  closes(symbol: string, n = P.trail.seedBars): number[] {
+    const a = this.entries.get(symbol)?.recentCloses ?? []
+    return a.slice(Math.max(0, a.length - n))
+  }
+
   /** Symbols currently subscribed, for the dashboard / status. */
   symbols(): string[] { return [...this.entries.keys()].sort() }
 
@@ -126,8 +163,10 @@ export class FeedManager {
     const until = Date.now() + timeoutMs
     while (Date.now() < until) {
       if (entry.guard.health(this.now()) === 'healthy') return true
-      if (!entry.backfilling && entry.ws?.readyState === WebSocket.OPEN && entry.guard.health(this.now()) !== 'gap')
-        await this.backfill(entry)
+      if (!entry.backfilling && entry.ws?.readyState === WebSocket.OPEN) {
+        try { await this.backfill(entry) }
+        catch (e) { this.hooks.onError?.(symbol, `backfill failed: ${e instanceof Error ? e.message : String(e)}`) }
+      }
       await delay(50)
     }
     return entry.guard.health(this.now()) === 'healthy'
@@ -148,16 +187,18 @@ export class FeedManager {
       entry.conn.open()
       entry.guard.markOpen()
       this.pushHealth(entry)
-      void this.backfill(entry)
+      void this.resume(entry)
     }
     ws.onmessage = (ev) => this.onMessage(entry, ev.data)
     ws.onerror = () => { try { ws.close() } catch { /* already closing */ } }
     ws.onclose = () => {
       if (entry.ws === ws) entry.ws = null
       if (entry.closed) return
+      entry.seedLastBarTs = entry.guard.lastOpen
       entry.guard.markDown()
       entry.conn.down()
       entry.buffer = []
+      entry.lastPrice = null
       this.pushHealth(entry)
       this.schedule(entry)
     }
@@ -180,6 +221,7 @@ export class FeedManager {
       t: Number(k.t), o: Number(k.o), h: Number(k.h), l: Number(k.l), c: Number(k.c),
       closed: k.x === true,
     }
+    if (Number.isFinite(msg.c) && msg.c > 0) entry.lastPrice = msg.c
     if (entry.backfilling) {
       if (msg.closed && validBar(msg)) entry.buffer.push({ t: msg.t, o: msg.o, h: msg.h, l: msg.l, c: msg.c })
       return
@@ -192,6 +234,9 @@ export class FeedManager {
 
   private emit(entry: Entry, bars: ClosedBar[]) {
     if (!bars.length) return
+    for (const b of bars) entry.recentCloses.push(b.c)
+    const overflow = entry.recentCloses.length - P.trail.seedBars
+    if (overflow > 0) entry.recentCloses.splice(0, overflow)
     this.hooks.onBars(entry.symbol, bars)
   }
 
@@ -216,6 +261,35 @@ export class FeedManager {
         try { entry.ws?.close() } catch { /* already closed */ }
       })
     }
+  }
+
+  /**
+   * First backfill after a (re)connect. A persisted `lastBarTs` inside the 1s window resumes there;
+   * an older one is covered with 1m klines first (a blind-breach check), then the last window is
+   * seeded in 1s. This avoids replaying hours of stale seconds while still detecting a missed stop.
+   */
+  private async resume(entry: Entry): Promise<void> {
+    const seed = entry.seedLastBarTs
+    entry.seedLastBarTs = null
+    const now = this.now()
+    if (seed != null && seed > 0) {
+      if (now - seed > this.opts.maxResyncSec * 1000) {
+        try {
+          const bars = await this.fetchRange(entry.symbol, seed + 1_000, now - this.opts.maxResyncSec * 1000, '1m', 1_000)
+          if (bars.length) {
+            let low = Infinity
+            let high = -Infinity
+            for (const b of bars) { low = Math.min(low, b.l); high = Math.max(high, b.h) }
+            this.hooks.onGap?.(entry.symbol, { from: seed + 1_000, to: bars[bars.length - 1]!.t, low, high, lastClose: bars[bars.length - 1]!.c })
+          }
+        } catch (e) {
+          this.hooks.onError?.(entry.symbol, `1m gap check failed: ${e instanceof Error ? e.message : String(e)}`)
+        }
+      } else if (seed <= now) {
+        entry.guard.lastOpen = seed
+      }
+    }
+    await this.backfill(entry)
   }
 
   /** Fetch + replay the missing 1s range. Returns true when a contiguous range was accepted. */
@@ -259,13 +333,12 @@ export class FeedManager {
     return acceptedCount > 0 && !needsMore
   }
 
-  private async fetchRange(symbol: string, from: number, to: number): Promise<ClosedBar[]> {
+  private async fetchRange(symbol: string, from: number, to: number, interval: '1s' | '1m' = '1s', maxBars = this.opts.maxResyncSec): Promise<ClosedBar[]> {
     const out: ClosedBar[] = []
-    const step = P.trail.tickSeconds * 1000
-    const maxBars = this.opts.maxResyncSec
+    const step = interval === '1m' ? 60_000 : P.trail.tickSeconds * 1000
     let start = Math.floor(from / step) * step
     while (start <= to && out.length < maxBars) {
-      const url = `${this.restBase}/api/v3/klines?symbol=${encodeURIComponent(symbol)}&interval=1s&startTime=${start}&endTime=${to}&limit=1000`
+      const url = `${this.restBase}/api/v3/klines?symbol=${encodeURIComponent(symbol)}&interval=${interval}&startTime=${start}&endTime=${to}&limit=1000`
       const res = await fetch(url, { signal: AbortSignal.timeout(15_000) })
       if (!res.ok) throw new Error(`${res.status} ${await res.text()}`)
       const rows = await res.json() as unknown[]
@@ -288,6 +361,7 @@ export class FeedManager {
 
   private drop(entry: Entry) {
     entry.closed = true
+    entry.lastPrice = null
     if (entry.reconnect != null) { clearTimeout(entry.reconnect); entry.reconnect = null }
     if (entry.watchdog != null) { clearInterval(entry.watchdog); entry.watchdog = null }
     const ws = entry.ws
@@ -301,3 +375,9 @@ function validBar(b: { t: number; o: number; h: number; l: number; c: number }):
     Number.isFinite(b.o) && b.o > 0 && Number.isFinite(b.h) && b.h > 0 &&
     Number.isFinite(b.l) && b.l > 0 && Number.isFinite(b.c) && b.c > 0
 }
+
+// ---------------------------------------------------------------- process-wide feed
+let current: FeedLike | null = null
+/** The feed used by the entry gate and the trail service; null when the worker is disabled / tests. */
+export const currentFeed = (): FeedLike | null => current
+export const setCurrentFeed = (f: FeedLike | null) => { current = f }

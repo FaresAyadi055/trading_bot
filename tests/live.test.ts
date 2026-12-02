@@ -18,7 +18,7 @@ beforeAll(async () => {
   m = {
     bots: await import('../src/bots'), live: await import('../src/live'), cap: await import('../src/capital'), rt: (await import('../src/runtime')).rt,
     db: (await import('../src/db')).db, runner: await import('../src/runner'), engine: await import('../src/engine'),
-    time: await import('../src/time'),
+    time: await import('../src/time'), feed: await import('../src/feed'),
   }
   m.rt.live = true // live execution + capital enforcement (index.ts does this at boot)
 })
@@ -28,10 +28,11 @@ beforeEach(() => {
   ex.free = { USDT: 1000 }; ex.locked = {}; ex.calls = []; ex.failNext = []; ex.stops.clear()
   ex.price = { BTCUSDT: 100, ETHUSDT: 50 }
   m.cap.resetCapitalCache()
+  m.feed.setCurrentFeed(null)
 })
 
-const create = async (capital: number, assets = ['BTCUSDT']) => {
-  const b = m.bots.createBot({ name: 't', capital }, await m.cap.fetchFree())
+const create = async (capital: number, assets = ['BTCUSDT'], trailMode: 'classic' | 'dynamic' = 'classic') => {
+  const b = m.bots.createBot({ name: 't', capital, trailMode }, await m.cap.fetchFree())
   b.assets = assets; m.bots.saveBot(b) // bypass the dynamic universe: these tests drive the execution layer directly
   return b
 }
@@ -100,6 +101,35 @@ test('live entry: pending entry is bought for real, fill is booked with order re
   expect(s.ok).toBe(true)
   expect(s.inPositions).toBeCloseTo(st.position.notional, 6)
   expect(s.holdings[0]).toMatchObject({ asset: 'BTC', ok: true })
+})
+
+test('dynamic entry: the 1s feed is required; unhealthy drops the entry with feed_unhealthy', async () => {
+  const bot = await create(1000, ['BTCUSDT'], 'dynamic')
+  pendingEntry(bot.id)
+  m.feed.setCurrentFeed({ ensureHealthy: async () => false } as any)
+  await m.live.executeBot(bot.id, T())
+  expect(ex.calls.some((c: any) => c.op === 'buy')).toBe(false)
+  expect(m.bots.loadState(bot.id).st.pending).toBeNull()
+  expect((m.db.query("SELECT detail FROM events WHERE kind='entry_rejected'").get() as any).detail).toMatch(/feed/i)
+})
+
+test('dynamic entry: books a 2 ATR trail and rests the exchange stop at the initial S', async () => {
+  const bot = await create(1000, ['BTCUSDT'], 'dynamic')
+  pendingEntry(bot.id) // atr = 2 in the helper
+  m.feed.setCurrentFeed({ ensureHealthy: async () => true, closes: () => [100, 100.1, 100.2] } as any)
+  await m.live.executeBot(bot.id, T())
+
+  const pos = m.bots.loadState(bot.id).st.position!
+  expect(pos.trail).toBeTruthy()
+  expect(pos.trail!.closes).toEqual([100, 100.1, 100.2])
+  expect(pos.trail!.atr).toBe(2)
+  expect(pos.initialStop).toBeCloseTo(pos.entryFill - 4, 10) // 2 ATR, not the classic 3 / 3.5
+  expect(pos.hardStop).toBeCloseTo(pos.initialStop, 10)
+  expect(pos.stop).toBeCloseTo(pos.initialStop, 10)
+  expect(pos.restingStop).toBeCloseTo(pos.initialStop, 10)
+  expect(pos.trail!.s).toBeCloseTo(pos.initialStop, 10)
+  expect(pos.riskUsdt).toBeCloseTo(pos.qty * (4 + pos.entryFill * 0.001 * 5), 10) // 2 ATR + 5x stop-slip stress
+  expect(ex.stops.get(pos.stopOrderId!)!.stopPrice).toBeCloseTo(pos.restingStop, 10)
 })
 
 test('live entry: capital guard refuses to buy when the account no longer backs the bots', async () => {
@@ -182,7 +212,7 @@ test('stop monitor: resting hard stop fills on the exchange and books real P/L; 
 })
 
 test('take-profit: the 15s monitor sells the position once the price reaches the net target', async () => {
-  const bot = m.bots.createBot({ name: 'tp', capital: 1000, takeProfitPct: 20 }, await m.cap.fetchFree())
+  const bot = m.bots.createBot({ name: 'tp', capital: 1000, takeProfitPct: 20, trailMode: 'classic' }, await m.cap.fetchFree())
   bot.assets = ['BTCUSDT']; m.bots.saveBot(bot)
   pendingEntry(bot.id)
   await m.live.executeBot(bot.id, T())
@@ -304,6 +334,39 @@ test('stop monitor: a bar committed while a stop call is in flight is not overwr
   expect(after.st.position!.barsHeld).toBe(42)   // the in-flight stop write did not resurrect stale state
   expect(after.st.exitNow?.reason).toBe('TIME')
   expect(after.st.position!.stopOrderId).toBeTruthy()
+})
+
+test('stop monitor: a transient orderStatus failure keeps the resting stop', async () => {
+  const bot = await create(1000)
+  pendingEntry(bot.id)
+  await m.live.executeBot(bot.id, T())
+  const id = m.bots.loadState(bot.id).st.position!.stopOrderId!
+  const places = ex.calls.filter((c: any) => c.op === 'placeStop').length
+
+  ex.failNext.push({ op: 'orderStatus', err: new Error('HTTP 503') })
+  await m.live.executeBot(bot.id, T()).catch(() => {})
+
+  const after = m.bots.loadState(bot.id).st.position!
+  expect(after.stopOrderId).toBe(id) // not forgotten after one failed poll
+  expect(ex.calls.filter((c: any) => c.op === 'placeStop').length).toBe(places) // no duplicate stop
+  expect(ex.stops.get(id)!.status).toBe('NEW')
+})
+
+test('kill switch: a scheduled delete survives a post-exit low balance', async () => {
+  const bot = await create(1000)
+  pendingEntry(bot.id)
+  await m.live.executeBot(bot.id, T())
+  const { st, last } = m.bots.loadState(bot.id)
+  await ex.cancelOrder('BTCUSDT', st.position!.stopOrderId!) // free the coins for the market sell
+  st.position!.stopOrderId = null
+  m.bots.saveState(bot.id, st, last)
+  m.bots.deleteBot(bot.id, 'after_exit')
+  const { st: s2, last: l2 } = m.bots.loadState(bot.id)
+  s2.exitNow = { reason: 'MANUAL', bar: 1, t: 1 }
+  m.bots.saveState(bot.id, s2, l2)
+  ex.price.BTCUSDT = 0.0001 // the sell leaves far less than the minimum capital
+  await m.live.executeBot(bot.id, T())
+  expect(m.bots.getBot(bot.id)).toBeNull() // applied, not wiped by the kill switch
 })
 
 test('sell failure keeps the position, retries with back-off and eventually books', async () => {

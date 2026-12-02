@@ -30,6 +30,11 @@ function normalizeState(raw: any): BotState {
     p.maxUnrealizedR ??= 0
     p.stopOrderId ??= null
     p.ratcheted ??= false
+    if (p.trail) {
+      p.trail.closes = Array.isArray(p.trail.closes) ? p.trail.closes.filter((x) => Number.isFinite(x) && x > 0) : []
+      p.trail.lastBarTs ??= null
+      p.atrAtEntry ??= p.trail.atr
+    }
   }
   return st
 }
@@ -39,6 +44,7 @@ const parseBot = (r: any): BotRow => ({
   tp_pct: r.tp_pct == null || !(Number(r.tp_pct) > 0) ? null : Number(r.tp_pct),
   breakeven: !!r.breakeven,
   no_cooldown: !!r.no_cooldown,
+  trail_mode: r.trail_mode === 'dynamic' ? 'dynamic' : 'classic',
   pending_action: (r.pending_action ? JSON.parse(r.pending_action) : []).filter((a: PendingAction) => a.type !== ('edit_assets' as any)),
 })
 export const getBot = (id: string): BotRow | null => {
@@ -49,8 +55,8 @@ export const listBots = (): BotRow[] => db.query('SELECT * FROM bots ORDER BY cr
 
 export function saveBot(b: BotRow) {
   b.updated_at = Date.now()
-  db.query('UPDATE bots SET name=?, assets=?, initial_capital=?, cash=?, tp_pct=?, breakeven=?, no_cooldown=?, status=?, pending_action=?, updated_at=? WHERE id=?')
-    .run(b.name, JSON.stringify(b.assets), b.initial_capital, b.cash, b.tp_pct ?? null, b.breakeven ? 1 : 0, b.no_cooldown ? 1 : 0, b.status, b.pending_action.length ? JSON.stringify(b.pending_action) : null, b.updated_at, b.id)
+  db.query('UPDATE bots SET name=?, assets=?, initial_capital=?, cash=?, tp_pct=?, breakeven=?, no_cooldown=?, trail_mode=?, status=?, pending_action=?, updated_at=? WHERE id=?')
+    .run(b.name, JSON.stringify(b.assets), b.initial_capital, b.cash, b.tp_pct ?? null, b.breakeven ? 1 : 0, b.no_cooldown ? 1 : 0, b.trail_mode, b.status, b.pending_action.length ? JSON.stringify(b.pending_action) : null, b.updated_at, b.id)
 }
 export interface Loaded { st: BotState; last: number | null }
 export function loadState(botId: string): Loaded {
@@ -96,6 +102,29 @@ export function neededSymbols(): string[] {
   for (const b of listBots()) if (b.status === 'active') for (const s of trackSet(b, loadState(b.id).st)) out.add(s)
   return [...out].sort()
 }
+/** Symbols a dynamic bot needs on the 1s feed: its open position, or its pending entry (to warm the window). */
+export function feedWants(): { symbol: string; lastBarTs: number | null }[] {
+  const out = new Map<string, number | null>()
+  for (const b of listBots()) {
+    if (b.trail_mode !== 'dynamic') continue
+    const { st } = loadState(b.id)
+    if (st.position) {
+      const prev = out.get(st.position.symbol)
+      const ts = st.position.trail?.lastBarTs ?? null
+      // Two bots on the same symbol share one feed: resume from the older trailing bar so neither skips a second.
+      out.set(st.position.symbol, prev == null ? ts : ts == null ? prev : Math.min(prev, ts))
+    } else if (b.status === 'active' && st.pending?.kind === 'entry') {
+      if (!out.has(st.pending.symbol)) out.set(st.pending.symbol, null)
+    }
+  }
+  return [...out.entries()].sort(([a], [b]) => a.localeCompare(b)).map(([symbol, lastBarTs]) => ({ symbol, lastBarTs }))
+}
+
+/** Symbol list only, for callers that do not need the resume timestamp. */
+export function feedSymbols(): string[] {
+  return feedWants().map((w) => w.symbol)
+}
+
 /** Symbols whose stored candles/features are kept: the selected universe plus any active bot's assets. */
 export const referencedSymbols = (): Set<string> => {
   const out = new Set(selectedUniverse())
@@ -129,13 +158,14 @@ export function createBot(input: CreateInput, free?: number): BotRow {
     tp_pct: input.takeProfitPct && input.takeProfitPct > 0 ? input.takeProfitPct : null,
     breakeven: input.breakeven === true,
     no_cooldown: input.noCooldown === true,
+    trail_mode: input.trailMode ?? 'dynamic',
     status: input.active === false ? 'inactive' : 'active', pending_action: [], created_at: now, updated_at: now,
   }
   if (!bot.name) bot.name = `bot-${bot.id}`
   const live = lastClosedBar(now) // live from the next closed bar, no historical backfill
   tx(() => {
-    db.query('INSERT INTO bots(id,name,assets,initial_capital,cash,tp_pct,breakeven,no_cooldown,status,pending_action,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,NULL,?,?)')
-      .run(bot.id, bot.name, JSON.stringify(bot.assets), bot.initial_capital, bot.cash, bot.tp_pct ?? null, bot.breakeven ? 1 : 0, bot.no_cooldown ? 1 : 0, bot.status, now, now)
+    db.query('INSERT INTO bots(id,name,assets,initial_capital,cash,tp_pct,breakeven,no_cooldown,trail_mode,status,pending_action,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,NULL,?,?)')
+      .run(bot.id, bot.name, JSON.stringify(bot.assets), bot.initial_capital, bot.cash, bot.tp_pct ?? null, bot.breakeven ? 1 : 0, bot.no_cooldown ? 1 : 0, bot.trail_mode, bot.status, now, now)
     saveState(bot.id, newBotState(bot.cash, barIndex(live)), live)
     const fx = newFx()
     fx.events.push({ ts: now, kind: 'created', symbol: null, detail: `universe ${bot.assets.length} asset(s) capital ${bot.cash}` })
@@ -168,6 +198,50 @@ function rebase(bot: BotRow, now = Date.now()) {
   const l = lastClosedBar(now)
   st.day = newDay(barIndex(l) + 1)
   saveState(bot.id, st, l)
+}
+
+/** Latest 1h ATR14 stored by the engine, used when a live position switches to the dynamic model. */
+function currentAtr(symbol: string): number | null {
+  const r = db.query('SELECT features FROM symbol_features WHERE symbol=?').get(symbol) as { features: string } | null
+  if (!r) return null
+  try {
+    const atr = Number(JSON.parse(r.features).atr14)
+    return Number.isFinite(atr) && atr > 0 ? atr : null
+  } catch { return null }
+}
+
+/**
+ * Switch a bot's stop model. A live position keeps the tighter stop: dynamic starts at
+ * `max(current stop, entry - B0)` and classic resumes from `pos.stop` (bot/TRAIL_PLAN.md §6.2).
+ */
+function switchTrailMode(bot: BotRow, mode: BotRow['trail_mode']) {
+  if (bot.trail_mode === mode) return
+  const { st, last } = loadState(bot.id)
+  const pos = st.position
+  if (!pos) { bot.trail_mode = mode; return }
+  if (mode === 'classic') {
+    delete pos.trail
+    bot.trail_mode = mode
+    saveState(bot.id, st, last)
+    return
+  }
+  // classic -> dynamic (or repair a missing trail)
+  const atr = currentAtr(pos.symbol) ?? (pos.entryFill - pos.initialStop) / P.A.stopAtr
+  if (!(Number.isFinite(atr) && atr > 0)) return // leave the classic model active rather than run blind
+  const b0 = P.trail.stopAtr * atr
+  const s = Math.max(pos.stop, pos.entryFill - b0)
+  pos.trail = {
+    entry: pos.entryFill, atr, b0, s, peak: Math.max(pos.highestClose, pos.entryFill),
+    prevClose: lastClose(pos.symbol) ?? pos.entryFill, lastBarTs: null, closes: [],
+  }
+  pos.initialStop = pos.entryFill - b0
+  pos.hardStop = pos.initialStop
+  pos.stop = s
+  pos.restingStop = Math.max(pos.restingStop, s) // never loosen the order already on the exchange
+  pos.ratcheted = s > pos.initialStop
+  pos.atrAtEntry = atr
+  bot.trail_mode = mode
+  saveState(bot.id, st, last)
 }
 
 function applyOne(bot: BotRow, a: PendingAction, now: number) {
@@ -276,6 +350,7 @@ export function updateBot(id: string, u: UpdateInput, free?: number) {
     }
     if (u.breakeven !== undefined) bot.breakeven = u.breakeven
     if (u.noCooldown !== undefined) bot.no_cooldown = u.noCooldown
+    if (u.trailMode !== undefined) switchTrailMode(bot, u.trailMode)
     const locked = lockedSymbol(loadState(id).st)
     if (u.capital != null) {
       if (locked) addPending(bot, { type: 'set_capital', capital: u.capital, requestedAt: Date.now() }) // never mid-trade
@@ -337,11 +412,11 @@ export function botView(b: BotRow) {
   const basis = b.cash + (pos?.notional ?? 0) // realised equity (open position at cost)
   const pulled = b.status === 'active' ? trackSet(b, st) : []
   const tpPx = pos ? takeProfitPrice(b, pos) : null
-  const beArmed = !!(b.breakeven && pos && (tpPx != null
+  const beArmed = !!(b.trail_mode === 'classic' && b.breakeven && pos && (tpPx != null
     ? pos.highestHigh >= pos.entryFill + P.A.breakeven.tpArmFraction * (tpPx - pos.entryFill)
     : pos.maxUnrealizedR >= P.A.breakeven.atR))
   return {
-    id: b.id, name: b.name, mode: 'universe', assets: b.assets, status: b.status,
+    id: b.id, name: b.name, mode: 'universe', assets: b.assets, status: b.status, trailMode: b.trail_mode,
     takeProfitPct: b.tp_pct, takeProfitPrice: tpPx,
     breakeven: b.breakeven, breakevenArmed: beArmed, noCooldown: b.no_cooldown,
     initialCapital: b.initial_capital, cash: b.cash, equity, lastPrice: px, realizedPnl: realized.p, closedTrades: realized.n,

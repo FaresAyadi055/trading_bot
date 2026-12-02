@@ -1,4 +1,4 @@
--- LOCKED DATABASE SCHEMA (version 12) -- bun:sqlite
+-- LOCKED DATABASE SCHEMA (version 13) -- bun:sqlite
 -- Applied idempotently at startup (src/schema.ts). Do not change without a migration (src/migrate.ts).
 -- v1 -> v2 (strategy rewrite: Donchian + VCEB spec, any Binance USDT asset):
 --   + bot_state       one account/position/regime state row per bot (replaces bot_asset_state)
@@ -31,6 +31,10 @@
 -- The real account balance is never stored: the capital ledger (src/capital.ts) reads it from the exchange on demand.
 -- The paper tables are the exception: in MODE=test they hold the simulated account of the `data-test/` database copy.
 -- Constant-size tables: candles (rolling window per symbol), symbol_features (1 row / symbol), meta.
+-- v12 -> v13 (dynamic range trail):
+--   + bots.trail_mode   'classic' | 'dynamic'; existing bots stay classic, new bots default to dynamic
+--   + bot_state.position.trail / atrAtEntry   persisted 1s trail path (dynamic mode only)
+--   - meta.score_min_test   removed with the Phase 0 score-threshold cleanup
 -- Scaling tables: bots, bot_state (1 row / bot), transactions, events (capped per bot).
 -- Every bot-owned table references bots(id) ON DELETE CASCADE, so deleting a bot removes its footprint.
 -- Exception: notifications is a transient outbox (rows are deleted once delivered or after 24h).
@@ -71,6 +75,7 @@ CREATE TABLE IF NOT EXISTS bots (
   tp_pct          REAL,                       -- optional take-profit threshold in % of entry capital (NULL/0 = off)
   breakeven       INTEGER NOT NULL DEFAULT 0, -- 1 = floor both stops at net breakeven after 0.5R of unrealized profit
   no_cooldown     INTEGER NOT NULL DEFAULT 0, -- 1 = skip the post-exit cooldown (entries are not blocked after a loss)
+  trail_mode      TEXT    NOT NULL DEFAULT 'classic', -- 'classic' 1h ATR trail | 'dynamic' 1s range trail
   status          TEXT    NOT NULL CHECK (status IN ('active','inactive')),
   pending_action  TEXT,                 -- JSON array of actions waiting for the trade to exit
   created_at      INTEGER NOT NULL,
@@ -161,4 +166,4 @@ CREATE TABLE IF NOT EXISTS paper_orders (
   created_at INTEGER NOT NULL
 ) WITHOUT ROWID;
 
-INSERT OR IGNORE INTO meta (key, value) VALUES ('schema_version', '12');
+INSERT OR IGNORE INTO meta (key, value) VALUES ('schema_version', '13');

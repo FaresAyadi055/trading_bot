@@ -174,13 +174,20 @@ export class SpotExchange implements Exchange {
   }
 
   private async order(symbol: string, side: 'BUY' | 'SELL', amt: Record<string, string | undefined>, o?: TradeOpts) {
-    const clientId = o?.clientId?.slice(0, 36)
+    // The caller may put the client id inside `amt` (the STOP_LOSS_LIMIT fallback appends a suffix).
+    // Use the effective id for both the request and ambiguous-failure recovery.
+    const clientId = String(amt.newClientOrderId ?? o?.clientId ?? '').slice(0, 36) || undefined
     try { return await this.c.call('POST', '/api/v3/order', { symbol, side, newOrderRespType: 'FULL', newClientOrderId: clientId, ...amt }) }
     catch (e) {
       // ambiguous failure: the order may exist. Resolve by client id before reporting an error (never double-execute).
       if (clientId && e instanceof ExchangeError && (e.retryable || e.status === 0)) {
         const x = await this.c.call('GET', '/api/v3/order', { symbol, origClientOrderId: clientId }).catch(() => null)
-        if (x?.status === 'FILLED' || x?.status === 'NEW' || x?.status === 'PARTIALLY_FILLED') return x
+        if (x?.status === 'FILLED') {
+          // GET /api/v3/order has no fills array: read the real commission from myTrades, like orderStatus.
+          const fills = await this.fillsForOrder(symbol, String(x.orderId))
+          return { ...x, symbol, fills }
+        }
+        if (x?.status === 'NEW' || x?.status === 'PARTIALLY_FILLED') return x
       }
       throw e
     }

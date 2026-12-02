@@ -191,7 +191,9 @@ export function eligibleSymbol(s: EligibilityRow): boolean {
  * Reject a universe snapshot that is empty or lost most of a previously healthy selection. A partial
  * kline/API failure looks exactly like a legitimate small universe, so keeping the previous snapshot is safer.
  */
-export function universeLooksBroken(prevSelected: number, selected: number): boolean {
+export function universeLooksBroken(prevSelected: number, selected: number, maxAssets?: number): boolean {
   if (selected <= 0) return true
-  return prevSelected >= P.minSymbolsCrossSection && selected < prevSelected * P.universe.minRetainFraction
+  // A deliberate cap reduction is not a collapsed scan: compare with what the cap could have kept.
+  const baseline = Math.min(prevSelected, maxAssets != null && maxAssets > 0 ? maxAssets : prevSelected)
+  return baseline >= P.minSymbolsCrossSection && selected < baseline * P.universe.minRetainFraction
 }

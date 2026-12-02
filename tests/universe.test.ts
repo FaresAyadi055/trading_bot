@@ -159,3 +159,10 @@ test('scan sanity: an empty or collapsed universe is rejected, a healthy one is 
   expect(universeLooksBroken(20, 15)).toBe(false)
   expect(universeLooksBroken(3, 1)).toBe(false) // too small to judge: allow a legitimate shrink
 })
+
+test('universeLooksBroken: a deliberate cap reduction is not a collapsed scan', () => {
+  expect(universeLooksBroken(60, 20, 20)).toBe(false)
+  expect(universeLooksBroken(60, 10, 20)).toBe(false)
+  expect(universeLooksBroken(60, 9, 20)).toBe(true)
+  expect(universeLooksBroken(60, 20, 60)).toBe(true) // cap unchanged: 20 < 30
+})

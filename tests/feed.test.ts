@@ -15,6 +15,7 @@ interface Harness {
   clock: { t: number }
   got: { symbol: string; bars: ClosedBar[] }[]
   health: { symbol: string; health: FeedHealth }[]
+  gaps: { symbol: string; low: number; high: number; lastClose: number }[]
   errors: string[]
   push(symbol: string, bar: ClosedBar): void
   add(symbol: string, bars: ClosedBar[]): void
@@ -40,6 +41,7 @@ function harness(symbol = 'AAAUSDT'): Harness {
   const clock = { t: BASE }
   const got: Harness['got'] = []
   const health: Harness['health'] = []
+  const gaps: Harness['gaps'] = []
   const errors: string[] = []
 
   const server = Bun.serve({
@@ -70,6 +72,7 @@ function harness(symbol = 'AAAUSDT'): Harness {
   const manager = new FeedManager({
     onBars: (s, b) => got.push({ symbol: s, bars: b }),
     onHealth: (s, h) => health.push({ symbol: s, health: h }),
+    onGap: (s, g) => gaps.push({ symbol: s, ...g }),
     onError: (s, m) => errors.push(`${s}: ${m}`),
   }, {
     wsBase: `ws://localhost:${server.port}/ws`,
@@ -88,6 +91,7 @@ function harness(symbol = 'AAAUSDT'): Harness {
     clock,
     got,
     health,
+    gaps,
     errors,
     url: `http://localhost:${server.port}`,
     push(sym, bar) {
@@ -169,6 +173,22 @@ test('ensureHealthy waits for the socket + seed window and reports false for an 
   expect(await h.manager.ensureHealthy('AAAUSDT', 2_000)).toBe(true)
   expect(h.manager.health('AAAUSDT')).toBe('healthy')
   expect(await h.manager.ensureHealthy('NOPEUSDT', 50)).toBe(false)
+  h.manager.release('AAAUSDT')
+})
+
+test('a resume older than the 1s window is covered by a 1m gap check, then the last window', async () => {
+  const h = harness()
+  const old = BASE - 2 * 3_600_000
+  h.add('AAAUSDT', [px(old)])
+  h.add('AAAUSDT', Array.from({ length: 61 }, (_, i) => px(BASE - (61 - i) * STEP)))
+  h.manager.acquire('AAAUSDT', old)
+  await waitFor(() => h.gaps.length === 1)
+  expect(h.gaps[0]!.symbol).toBe('AAAUSDT')
+  expect(h.gaps[0]!.low).toBe(99.5)
+  await waitFor(() => h.manager.health('AAAUSDT') === 'healthy')
+  // only the last window is replayed as 1s bars, not the whole two hours
+  expect(allBars(h.got).every((b) => b.t > BASE - 62 * STEP)).toBe(true)
+  expect(h.requests.some((r) => r.get('interval') === '1m')).toBe(true)
   h.manager.release('AAAUSDT')
 })
 

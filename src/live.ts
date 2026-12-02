@@ -15,7 +15,8 @@ import { config } from './config'
 import { applyLiveEntry, closePosition, rejectEntry, sizeEntry, takeProfitPrice } from './engine'
 import { applyPending, getBot, listBots, loadState, need, saveBot, saveState, writeFx } from './bots'
 import { fetchBalances, ledger, snapshot } from './capital'
-import { getExchange, baseAsset, type Fill, type OrderState } from './exchange'
+import { getExchange, baseAsset, ExchangeError, type Fill, type OrderState } from './exchange'
+import { currentFeed } from './feed'
 import * as M from './messages'
 import { notifyApiFailure } from './notify'
 import { P } from './params'
@@ -74,9 +75,9 @@ async function bookStopFill(botId: string, now: number, fill: Fill): Promise<boo
   st.pending = null
   tx(() => { saveBot(bot); saveState(botId, st, last); writeFx(botId, fx) })
   retryAt.delete(botId)
-  killCheck(botId)
   await fetchBalances().catch(() => {}) // fresh balance for a capital increase that was queued behind this trade
   applyPending(botId, now)
+  killCheck(botId)
   return true
 }
 
@@ -147,9 +148,9 @@ async function sellOut(botId: string, now: number) {
   s2.pending = null
   tx(() => { saveBot(bot); saveState(botId, s2, last); writeFx(botId, fx) })
   retryAt.delete(botId)
-  killCheck(botId)
   await fetchBalances().catch(() => {}) // fresh balance for a capital increase that was queued behind this trade
   applyPending(botId, now)
+  killCheck(botId)
 }
 
 /**
@@ -170,7 +171,13 @@ async function ensureStop(botId: string, st: NonNullable<ReturnType<typeof loadS
   if (stopOrderId) {
     let s: OrderState | null = null
     try { s = await ex.orderStatus(symbol, stopOrderId) }
-    catch { stopOrderId = null; stopOrderPlaced = undefined } // unknown / cancelled: recreate below
+    catch (e) {
+      // Only "order does not exist" (-2013) / "unknown order" (-2011) means the resting stop is gone.
+      // A timeout, 5xx or 429 must never make us forget a live order: retry on the next monitor tick.
+      const code = e instanceof ExchangeError ? e.code : null
+      if (code !== -2013 && code !== -2011) throw e
+      stopOrderId = null; stopOrderPlaced = undefined
+    }
     if (s) {
       if (s.status === 'FILLED') { if (s.fill) await bookStopFill(botId, now, s.fill); return }
       if (STOP_TERMINAL.includes(s.status)) { stopOrderId = null; stopOrderPlaced = undefined }
@@ -239,6 +246,12 @@ async function buyIn(botId: string, now: number) {
     tx(() => { saveState(botId, st, last); writeFx(botId, fx) })
   }
   if (now - (pend.queuedBar + 1) * BAR_MS > LIVE_BAR_MAX_AGE_MS) return drop('entry_expired', 'entry is older than the live window; dropped')
+  // Dynamic bots must have a live 1s feed: an entry whose stop feed is blind is not opened (§5.5, §7.2).
+  if (getBot(botId)?.trail_mode === 'dynamic') {
+    const feed = currentFeed()
+    if (!feed) return drop('feed_unhealthy', 'dynamic trail needs the 1s kline feed, but it is not running')
+    if (!(await feed.ensureHealthy(pend.symbol))) return drop('feed_unhealthy', `1s kline feed for ${pend.symbol} is not healthy after a REST resync; entry dropped`)
+  }
   const ex = getExchange()
   let ref: number
   try { ref = (await ex.prices([pend.symbol]))[pend.symbol]! } catch (e) { failure(botId, 'BUY', pend.symbol, e, now); return drop('exec_failed', `no price: ${errText(e)}`) }
@@ -265,7 +278,8 @@ async function buyIn(botId: string, now: number) {
   const { st: s2, last } = loadState(botId)
   s2.pending = pend // the order is real whatever happened to the intent meanwhile
   const fx = newFx()
-  applyLiveEntry(b2, s2, fx, { now, fresh: true, live: true }, t, { qty: fill.qty, usdt: fill.usdt, feeUsdt: fill.feeUsdt, orderRef: fill.orderRef })
+  const seedCloses = b2.trail_mode === 'dynamic' ? currentFeed()?.closes(pend.symbol) : undefined
+  applyLiveEntry(b2, s2, fx, { now, fresh: true, live: true }, t, { qty: fill.qty, usdt: fill.usdt, feeUsdt: fill.feeUsdt, orderRef: fill.orderRef, seedCloses })
   tx(() => { saveBot(b2); saveState(botId, s2, last); writeFx(botId, fx) })
   // protect the position immediately: the resting stop goes in right after the buy
   const { st: s3 } = loadState(botId)

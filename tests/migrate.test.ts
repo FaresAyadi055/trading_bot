@@ -27,8 +27,8 @@ test('v1 database is upgraded in place: open position kept, tables reshaped', ()
   db.query("INSERT INTO bot_asset_state VALUES ('b1','ETHUSDT',900,?)").run(JSON.stringify({ ...base, pendingOrder: { type: 'ENTRY', strategy: 'A', signalAtr: 1, queuedBar: 1 } }))
   db.query("INSERT INTO transactions(bot_id,ts,action,cash_after) VALUES ('b1',1,'BUY',700)").run()
   ensureSchema(db)
-  expect((db.query("SELECT value FROM meta WHERE key='schema_version'").get() as any).value).toBe('12')
-  expect((db.query("SELECT tp_pct, breakeven FROM bots WHERE id='b1'").get() as any)).toMatchObject({ tp_pct: null, breakeven: 0 })
+  expect((db.query("SELECT value FROM meta WHERE key='schema_version'").get() as any).value).toBe('13')
+  expect((db.query("SELECT tp_pct, breakeven, trail_mode FROM bots WHERE id='b1'").get() as any)).toMatchObject({ tp_pct: null, breakeven: 0, trail_mode: 'classic' })
   expect((db.query("SELECT value FROM meta WHERE key='universe_max_assets'").get() as any).value).toBe('60')
   const row = db.query("SELECT last_processed_bar l, state s FROM bot_state WHERE bot_id='b1'").get() as any
   const st = JSON.parse(row.s)
@@ -47,17 +47,31 @@ test('v1 database is upgraded in place: open position kept, tables reshaped', ()
   expect((db.query('SELECT COUNT(*) n FROM bot_state').get() as any).n).toBe(1)
 })
 
-test('fresh database starts at v12 and matches schema.sql', () => {
+test('v12 -> v13: trail_mode is added and existing bots stay classic', () => {
   const db = new Database(':memory:')
   ensureSchema(db)
-  expect((db.query("SELECT value FROM meta WHERE key='schema_version'").get() as any).value).toBe('12')
+  db.query("INSERT INTO bots(id,name,assets,initial_capital,cash,status,created_at,updated_at) VALUES ('b1','n','[\"BTCUSDT\"]',1000,1000,'active',1,1)").run()
+  db.exec('ALTER TABLE bots DROP COLUMN trail_mode')
+  db.query("UPDATE meta SET value='12' WHERE key='schema_version'").run()
+  db.query("INSERT OR REPLACE INTO meta VALUES ('score_min_test','7')").run()
+  ensureSchema(db)
+  expect((db.query("SELECT value FROM meta WHERE key='schema_version'").get() as any).value).toBe('13')
+  expect((db.query("SELECT trail_mode FROM bots WHERE id='b1'").get() as any).trail_mode).toBe('classic')
+  expect(db.query("SELECT 1 FROM meta WHERE key='score_min_test'").get()).toBeNull()
+})
+
+test('fresh database starts at v13 and matches schema.sql', () => {
+  const db = new Database(':memory:')
+  ensureSchema(db)
+  expect((db.query("SELECT value FROM meta WHERE key='schema_version'").get() as any).value).toBe('13')
   for (const t of ['bot_state', 'notifications', 'candles', 'symbol_features', 'bots', 'transactions', 'events', 'universe', 'paper_account', 'paper_orders', 'meta'])
     expect(db.query("SELECT 1 FROM sqlite_master WHERE name=?").get(t)).not.toBeNull()
   expect(db.query("SELECT 1 FROM pragma_table_info('bots') WHERE name='all_in'").get()).toBeNull()
   expect(db.query("SELECT 1 FROM pragma_table_info('bots') WHERE name='tp_pct'").get()).not.toBeNull()
   expect(db.query("SELECT 1 FROM pragma_table_info('bots') WHERE name='breakeven'").get()).not.toBeNull()
   expect(db.query("SELECT 1 FROM pragma_table_info('bots') WHERE name='no_cooldown'").get()).not.toBeNull()
-  expect(readFileSync(new URL('../schema.sql', import.meta.url), 'utf8')).toContain('version 12')
+  expect(db.query("SELECT 1 FROM pragma_table_info('bots') WHERE name='trail_mode'").get()).not.toBeNull()
+  expect(readFileSync(new URL('../schema.sql', import.meta.url), 'utf8')).toContain('version 13')
 })
 
 test('v10 -> v11 (4h -> 1h): 4h market data dropped, bar indices x4, wall-clock timers preserved', () => {
@@ -79,7 +93,7 @@ test('v10 -> v11 (4h -> 1h): 4h market data dropped, bar indices x4, wall-clock 
   }
   db.query('INSERT INTO bot_state(bot_id,last_processed_bar,state) VALUES (?,?,?)').run('b1', 1_700_000_000_000, JSON.stringify(st))
   ensureSchema(db)
-  expect((db.query("SELECT value FROM meta WHERE key='schema_version'").get() as any).value).toBe('12')
+  expect((db.query("SELECT value FROM meta WHERE key='schema_version'").get() as any).value).toBe('13')
   expect((db.query('SELECT COUNT(*) n FROM candles').get() as any).n).toBe(0)
   expect((db.query('SELECT COUNT(*) n FROM symbol_features').get() as any).n).toBe(0)
   expect(db.query("SELECT 1 FROM meta WHERE key='universe_slot'").get()).toBeNull() // forces a rescan from 1h bars

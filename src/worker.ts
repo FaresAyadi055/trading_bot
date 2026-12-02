@@ -232,7 +232,7 @@ async function scanUniverse(req: UniverseReq) {
 
     const { rows, selected } = selectUniverse(candidates, { maxAssets: req.maxAssets })
     post({
-      type: 'universeResult', id: req.id, at: Date.now(), startedAt: started, slot: req.slot, rows, selected,
+      type: 'universeResult', id: req.id, at: Date.now(), startedAt: started, slot: req.slot, maxAssets: req.maxAssets, rows, selected,
       counts: {
         total: info.length,
         eligible: eligible.length,
