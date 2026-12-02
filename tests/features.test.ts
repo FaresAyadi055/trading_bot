@@ -33,3 +33,10 @@ test('dataOk: it recovers only after a full gap-free warmup window', () => {
   expect(s.dataOk[50 + P.warmupBars - 1]).toBe(1)
   expect(s.dataOk[499]).toBe(1)
 })
+
+test('volumeUsdMedian uses 30 complete 1h days (720 bars), not the old 180-bar 4h window', () => {
+  const s = buildSeries(candles(800))
+  expect(Number.isNaN(s.volumeUsdMedian[718])).toBe(true)
+  expect(Number.isFinite(s.volumeUsdMedian[719])).toBe(true)
+  expect(Number.isFinite(s.volumeUsdMedian[799])).toBe(true)
+})

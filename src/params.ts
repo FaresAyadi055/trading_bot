@@ -15,7 +15,12 @@ export const P = {
 
   // ---- costs (BOT_SPEC: fee 0.001/side, tiered slip, stop slip stress-tested at 5x) ----
   fee: 0.001,
-  slip: { major: 0.0005, mid: 0.001, alt: 0.0015, illiquid: 0.002 },
+  // Tier thresholds are per 1h bar. The 4h specification used $100M / $25M; 1h bars carry about a
+  // quarter of the volume, so the same daily-liquidity buckets are $25M / $6.25M here.
+  slip: {
+    major: 0.0005, mid: 0.001, alt: 0.0015, illiquid: 0.002,
+    midVolumeUsd: 25_000_000, altVolumeUsd: 6_250_000,
+  },
   stopSlipMult: 5.0,
 
   // ---- Donchian-40 / EMA200 / 1h long-only (all lengths below are in bars) ----
@@ -66,8 +71,13 @@ export const P = {
   feed: {
     /** A closed bar older than this means the feed is stale. Closed bars arrive every second. */
     staleAfterMs: 3_000,
-    /** Gaps up to this many seconds are accepted (no REST round-trip); larger gaps force a backfill. */
-    gapToleranceMs: 3_000,
+    /**
+     * A live socket can skip a second when the symbol does not trade. Missing seconds up to this
+     * age are carried forward as flat bars (previous close) instead of leaving the feed in `gap`
+     * forever; longer holes still require a REST backfill. Kept short so a real outage cannot be
+     * hidden by a long run of synthetic bars.
+     */
+    carryMs: 60_000,
     /** Consecutive malformed messages before the socket is considered down. */
     maxMalformed: 5,
     backoffBaseMs: 500,
@@ -105,8 +115,13 @@ export const P = {
   degradeWindow: 12, degradeMinSumR: -6.0, degradeBars: 180,
   kill: { pctlMin: 0.99, rNowMin: 0.5, tightenAtr: 1.5 },
 
-  /** Cost gate: round-trip cost (fees + 5x stop slippage) must be ≤ this fraction of the worst-case stop distance (R). */
-  maxCostInR: 0.15,
+  /**
+   * Cost gate: round-trip cost (fees + 5x stop slippage) must be ≤ this fraction of the
+   * worst-case stop distance (R). Recalibrated for 1h bars: the 4h spec used 0.15, but a 1h
+   * ATR (and therefore the 3.5 ATR risk unit) is roughly half as large, so 0.30 keeps the same
+   * absolute cost allowance instead of silently doubling the effective strictness.
+   */
+  maxCostInR: 0.30,
 
   // ---- dynamic universe filter (refreshed twice a day, at 00:00 and 11:45 UTC) ----
   // Deliberately limited to three layers: eligibility, liquidity, and history. Liquidity needs BOTH a 24h
@@ -132,11 +147,11 @@ export const P = {
   },
 }
 
-/** Tiered entry/exit slippage (BOT_SPEC costs): majors 5 bps, mid-caps 10-20 bps by liquidity. */
+/** Tiered entry/exit slippage (BOT_SPEC costs): majors 5 bps, mid-caps 10-20 bps by 1h-bar liquidity. */
 export function slipFor(symbol: string, volumeUsdMedian: number): number {
   if (symbol === 'BTCUSDT' || symbol === 'ETHUSDT') return P.slip.major
-  if (volumeUsdMedian >= 100_000_000) return P.slip.mid
-  if (volumeUsdMedian >= 25_000_000) return P.slip.alt
+  if (volumeUsdMedian >= P.slip.midVolumeUsd) return P.slip.mid
+  if (volumeUsdMedian >= P.slip.altVolumeUsd) return P.slip.alt
   return P.slip.illiquid
 }
 

@@ -190,6 +190,25 @@ test('live failure: rejected BUY / SELL queue a Telegram alert with the Binance 
   expect((ex.free.BTC ?? 0) + (ex.locked.BTC ?? 0)).toBeCloseTo(still!.qty, 10)
 })
 
+test('executeBot can wait for an in-flight order, so a 1s trail exit is not deferred to the monitor tick', async () => {
+  const bot = await create(1000)
+  pendingEntry(bot.id)
+  await m.live.executeBot(bot.id, T())
+  const { st, last } = m.bots.loadState(bot.id)
+  st.exitNow = { reason: 'STOP', bar: 1, t: 1 }
+  m.bots.saveState(bot.id, st, last)
+
+  m.live._test.busy.add(bot.id)
+  let finished = false
+  const p = m.live.executeBot(bot.id, T(), 1_000).then(() => { finished = true })
+  await new Promise((r) => setTimeout(r, 50))
+  expect(finished).toBe(false) // still blocked by the in-flight order
+  m.live._test.busy.delete(bot.id)
+  await p
+  expect(finished).toBe(true)
+  expect(m.bots.loadState(bot.id).st.position).toBeNull()
+})
+
 test('stop monitor: resting hard stop fills on the exchange and books real P/L; other bots untouched', async () => {
   const bot = await create(1000)
   pendingEntry(bot.id)

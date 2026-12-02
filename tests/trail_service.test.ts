@@ -66,7 +66,8 @@ test('trail service: a closed bar through S writes the exit intent and calls the
   const bot = dynamicBot()
   const feed = new FakeFeed(); feed.acquire('BTCUSDT'); feed.prices.set('BTCUSDT', 99.4)
   const runs: string[] = []
-  const svc = new m.svc.TrailService(feed, async (id: string) => { runs.push(id) })
+  const waits: (number | undefined)[] = []
+  const svc = new m.svc.TrailService(feed, async (id: string, _now?: number, waitMs?: number) => { runs.push(id); waits.push(waitMs) })
 
   svc.onBars('BTCUSDT', [{ t: 1_000, o: 98.5, h: 99.6, l: 97.8, c: 99.4 }])
 
@@ -74,6 +75,7 @@ test('trail service: a closed bar through S writes the exit intent and calls the
   expect(st.exitNow?.reason).toBe('HARD_STOP')
   expect(st.position.stop).toBeCloseTo(98, 10) // the exit does not move the stop
   expect(runs).toEqual([bot.id])
+  expect(waits).toEqual([5_000]) // wait for an in-flight order instead of deferring to the 15s tick
   // a second batch must not produce a second exit intent
   svc.onBars('BTCUSDT', [{ t: 2_000, o: 99.4, h: 99.5, l: 99.0, c: 99.1 }])
   expect(runs.length).toBe(1)

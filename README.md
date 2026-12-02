@@ -236,6 +236,10 @@ de-duplication, the 24h stats and the 30-day median) is derived from it.
   they did on 4h. The risk timers in `src/params.ts` are bar counts too: drawdown pause (42), rolling-loss window (42),
   cooldowns (6/12/48), degrade freeze (180), time stop (48) and stagnation exit (24) now span 1h bars. Multiply them by
   4 if you want the same wall-clock durations as the 4h version; re-validate before trading real funds either way.
+- **Costs were rescaled with the timeframe.** A 1h ATR is roughly half a 4h ATR, so the cost gate's 0.15 (4h)
+  becomes 0.30 (1h) to keep the same absolute cost allowance. Slippage tiers are per 1h bar: 10 bps at ≥ $25M/bar
+  and 15 bps at ≥ $6.25M/bar (the 4h $100M/$25M divided by four), and `volumeUsdMedian` is a 720-bar (30-day)
+  median so the tiers and the universe median use the same wall-clock window.
 - **Upgrading an existing database** (schema v10 → v11) is automatic: stored 4h candles and features are dropped
   (the worker re-fetches 1h history), the bar indices inside each bot's state are multiplied by 4 so pauses, freezes
   and the rolling-loss window keep their wall-clock meaning, and the universe is rescanned. Relative counters

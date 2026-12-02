@@ -42,7 +42,7 @@ export interface FeedOpts {
   now?: () => number
   backoff?: { baseMs: number; capMs: number; jitter: number }
   staleAfterMs?: number
-  gapToleranceMs?: number
+  carryMs?: number
   maxMalformed?: number
   seedBars?: number
   maxResyncSec?: number
@@ -89,7 +89,7 @@ export class FeedManager implements FeedLike {
     this.opts = {
       backoff: opts.backoff ?? { baseMs: P.feed.backoffBaseMs, capMs: P.feed.backoffCapMs, jitter: P.feed.backoffJitter },
       staleAfterMs: opts.staleAfterMs ?? P.feed.staleAfterMs,
-      gapToleranceMs: opts.gapToleranceMs ?? P.feed.gapToleranceMs,
+      carryMs: opts.carryMs ?? P.feed.carryMs,
       maxMalformed: opts.maxMalformed ?? P.feed.maxMalformed,
       seedBars: opts.seedBars ?? P.trail.seedBars,
       maxResyncSec: opts.maxResyncSec ?? P.feed.maxResyncSec,
@@ -107,8 +107,9 @@ export class FeedManager implements FeedLike {
       guard: new KlineGuard({
         intervalMs: P.trail.tickSeconds * 1000,
         staleAfterMs: this.opts.staleAfterMs,
-        gapToleranceMs: this.opts.gapToleranceMs,
+        carryMs: this.opts.carryMs,
         maxMalformed: this.opts.maxMalformed,
+        resyncMaxHoleMs: this.opts.maxResyncSec * 1000,
       }),
       conn: new ConnectionGuard(Math.random, this.opts.backoff),
       ws: null,
@@ -273,20 +274,30 @@ export class FeedManager implements FeedLike {
     entry.seedLastBarTs = null
     const now = this.now()
     if (seed != null && seed > 0) {
-      if (now - seed > this.opts.maxResyncSec * 1000) {
+      const boundary = now - this.opts.maxResyncSec * 1000
+      if (seed < boundary) {
+        let last1m: ClosedBar | null = null
         try {
-          const bars = await this.fetchRange(entry.symbol, seed + 1_000, now - this.opts.maxResyncSec * 1000, '1m', 1_000)
+          // Cover the whole old gap with 1m klines (the 1s path only replays the last hour). Cap the
+          // request count at one week: beyond that the exchange stop is the protection of record.
+          const maxBars = Math.min(10_000, Math.ceil((boundary - seed) / 60_000) + 2)
+          const bars = await this.fetchRange(entry.symbol, seed + 1_000, boundary, '1m', maxBars)
           if (bars.length) {
             let low = Infinity
             let high = -Infinity
             for (const b of bars) { low = Math.min(low, b.l); high = Math.max(high, b.h) }
-            this.hooks.onGap?.(entry.symbol, { from: seed + 1_000, to: bars[bars.length - 1]!.t, low, high, lastClose: bars[bars.length - 1]!.c })
+            last1m = bars[bars.length - 1]!
+            this.hooks.onGap?.(entry.symbol, { from: seed + 1_000, to: last1m.t, low, high, lastClose: last1m.c })
           }
         } catch (e) {
           this.hooks.onError?.(entry.symbol, `1m gap check failed: ${e instanceof Error ? e.message : String(e)}`)
         }
+        // Resume the 1s replay at the 1h boundary, not at the stale seed: otherwise the last hour
+        // is never fetched and the 59 minutes between the 1m check and the seed are never covered.
+        // On a 1m failure we still recover the current feed; the exchange resting stop covers the gap.
+        entry.guard.seedAt(boundary, last1m?.c ?? null)
       } else if (seed <= now) {
-        entry.guard.lastOpen = seed
+        entry.guard.seedAt(seed)
       }
     }
     await this.backfill(entry)

@@ -1,4 +1,4 @@
-import { BAR_MS } from './time'
+import { BAR_MS, BARS_PER_DAY } from './time'
 import { P } from './params'
 import * as ind from './indicators'
 import type { Candle } from './types'
@@ -40,7 +40,9 @@ export function buildSeries(candles: Candle[]): Series {
   const persistenceEr = ind.efficiencyRatio(c, 20)
   const relReturn = c.map((x, i) => (i >= 60 ? x / c[i - 60]! - 1 : NaN))
   const atrPctPctl = ind.priorRank(atr14, 300)
-  const volumeUsdMedian = ind.rollingMedian(v.map((x, i) => x * c[i]!), 180)
+  // 30 complete days at 1h (was 180 bars = 30 days at 4h). Keeps the slippage buckets and the
+  // universe's 30-day median on the same wall-clock window.
+  const volumeUsdMedian = ind.rollingMedian(v.map((x, i) => x * c[i]!), P.universe.medianDailyDays * BARS_PER_DAY)
 
   const dataOk = new Uint8Array(n), signalA = new Uint8Array(n)
   let lastGap = -Infinity // index of the most recent missing bar

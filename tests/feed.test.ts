@@ -10,6 +10,7 @@ interface Harness {
   manager: FeedManager
   server: ReturnType<typeof Bun.serve>
   bars: Map<string, ClosedBar[]>
+  bars1m: Map<string, ClosedBar[]>
   requests: URLSearchParams[]
   sockets: { close: () => void }[]
   clock: { t: number }
@@ -19,6 +20,7 @@ interface Harness {
   errors: string[]
   push(symbol: string, bar: ClosedBar): void
   add(symbol: string, bars: ClosedBar[]): void
+  add1m(symbol: string, bars: ClosedBar[]): void
   url: string
   stop(): void
 }
@@ -34,8 +36,9 @@ async function waitFor(fn: () => boolean, ms = 3_000) {
 
 const px = (t: number, price = 100): ClosedBar => ({ t, o: price, h: price + 0.5, l: price - 0.5, c: price })
 
-function harness(symbol = 'AAAUSDT'): Harness {
+function harness(symbol = 'AAAUSDT', feedOpts: Partial<import('../src/feed').FeedOpts> = {}): Harness {
   const bars = new Map<string, ClosedBar[]>()
+  const bars1m = new Map<string, ClosedBar[]>()
   const requests: URLSearchParams[] = []
   const sockets: { close: () => void }[] = []
   const clock = { t: BASE }
@@ -57,7 +60,8 @@ function harness(symbol = 'AAAUSDT'): Harness {
         const sym = u.searchParams.get('symbol') ?? ''
         const start = Number(u.searchParams.get('startTime') ?? 0)
         const end = Number(u.searchParams.get('endTime') ?? Date.now())
-        const rows = (bars.get(sym) ?? []).filter((b) => b.t >= start && b.t <= end).slice(0, Number(u.searchParams.get('limit') ?? 1000))
+        const source = u.searchParams.get('interval') === '1m' ? bars1m : bars
+        const rows = (source.get(sym) ?? []).filter((b) => b.t >= start && b.t <= end).slice(0, Number(u.searchParams.get('limit') ?? 1000))
         return Response.json(rows.map((b) => [b.t, String(b.o), String(b.h), String(b.l), String(b.c), '1', b.t + STEP - 1]))
       }
       return new Response('nf', { status: 404 })
@@ -80,12 +84,14 @@ function harness(symbol = 'AAAUSDT'): Harness {
     now: () => clock.t,
     backoff: { baseMs: 10, capMs: 20, jitter: 0 },
     watchdogMs: 20,
+    ...feedOpts,
   })
 
   const h: Harness = {
     manager,
     server,
     bars,
+    bars1m,
     requests,
     sockets,
     clock,
@@ -100,6 +106,10 @@ function harness(symbol = 'AAAUSDT'): Harness {
     add(sym, list) {
       const all = bars.get(sym) ?? []
       bars.set(sym, [...all, ...list].sort((a, b) => a.t - b.t))
+    },
+    add1m(sym, list) {
+      const all = bars1m.get(sym) ?? []
+      bars1m.set(sym, [...all, ...list].sort((a, b) => a.t - b.t))
     },
     stop() { manager.closeAll(); server.stop(true) },
   }
@@ -131,7 +141,7 @@ test('acquire seeds the pre-entry window, then applies live closed bars once', a
 })
 
 test('a large gap is filled from REST, in order and without duplicates', async () => {
-  const h = harness()
+  const h = harness('AAAUSDT', { carryMs: 3_000 })
   h.add('AAAUSDT', [px(BASE - STEP)])
   h.manager.acquire('AAAUSDT')
   await waitFor(() => h.manager.health('AAAUSDT') === 'healthy')
@@ -176,19 +186,55 @@ test('ensureHealthy waits for the socket + seed window and reports false for an 
   h.manager.release('AAAUSDT')
 })
 
-test('a resume older than the 1s window is covered by a 1m gap check, then the last window', async () => {
+test('a resume older than the 1s window is covered by a 1m gap check, then the last hour', async () => {
   const h = harness()
+  const boundary = BASE - 3_600_000
   const old = BASE - 2 * 3_600_000
-  h.add('AAAUSDT', [px(old)])
+  h.add1m('AAAUSDT', [px(old + 60_000)])
   h.add('AAAUSDT', Array.from({ length: 61 }, (_, i) => px(BASE - (61 - i) * STEP)))
   h.manager.acquire('AAAUSDT', old)
   await waitFor(() => h.gaps.length === 1)
   expect(h.gaps[0]!.symbol).toBe('AAAUSDT')
   expect(h.gaps[0]!.low).toBe(99.5)
   await waitFor(() => h.manager.health('AAAUSDT') === 'healthy')
-  // only the last window is replayed as 1s bars, not the whole two hours
-  expect(allBars(h.got).every((b) => b.t > BASE - 62 * STEP)).toBe(true)
+  // The 1m check covers the old gap; the 1s replay then covers the last hour (boundary onward),
+  // not the whole two hours and not just the final 61 seconds.
+  expect(allBars(h.got).every((b) => b.t >= boundary)).toBe(true)
   expect(h.requests.some((r) => r.get('interval') === '1m')).toBe(true)
+  const ones = h.requests.filter((r) => r.get('interval') === '1s')
+  expect(Number(ones[0]!.get('startTime'))).toBeGreaterThanOrEqual(boundary)
+  h.manager.release('AAAUSDT')
+})
+
+test('a reconnect after a 3h outage checks the old gap with 1m and replays the last hour in 1s', async () => {
+  const h = harness()
+  h.add('AAAUSDT', [px(BASE)])
+  h.manager.acquire('AAAUSDT')
+  await waitFor(() => h.manager.health('AAAUSDT') === 'healthy')
+
+  const now = BASE + 3 * 3_600_000
+  const boundary = now - 3_600_000
+  h.clock.t = now
+  const oneMin: ClosedBar[] = []
+  for (let t = BASE + 60_000; t < boundary; t += 60_000) oneMin.push({ t, o: 100, h: 100.5, l: 99.5, c: 100 })
+  h.add1m('AAAUSDT', oneMin)
+  const lastHour: ClosedBar[] = []
+  for (let t = boundary; t < now; t += 1_000) lastHour.push(px(t))
+  h.add('AAAUSDT', lastHour)
+
+  h.sockets[0]!.close()
+  await waitFor(() => h.sockets.length === 0)
+  await waitFor(() => h.sockets.length === 1, 5_000)
+  await waitFor(() => h.manager.health('AAAUSDT') === 'healthy', 5_000)
+
+  expect(h.gaps.length).toBe(1) // the 1m blind-breach check ran over the old gap
+  // Only look at the replay after the outage: the first acquire also made a 1s seed request.
+  const ones = h.requests.filter((r) => r.get('interval') === '1s' && Number(r.get('startTime')) >= boundary)
+  expect(ones.length).toBeGreaterThan(0)
+  // The 1s replay must start at the 1h boundary, not at the stale 3h-old seed; otherwise the
+  // 59 minutes between the 1m check and the seed are never checked.
+  expect(Number(ones[0]!.get('startTime'))).toBeGreaterThanOrEqual(boundary)
+  expect(allBars(h.got).filter((b) => b.t >= boundary).length).toBeGreaterThanOrEqual(3_599)
   h.manager.release('AAAUSDT')
 })
 

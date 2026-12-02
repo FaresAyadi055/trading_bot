@@ -38,28 +38,43 @@ test('duplicate and out-of-order bars are ignored', () => {
   expect(g.lastOpen).toBe(BASE)
 })
 
-test('a 1-2 second hole is tolerated and applied', () => {
+test('a 1-2 second hole is filled with the previous close and applied', () => {
   const g = new KlineGuard()
   g.markOpen()
   g.process(msg(BASE), BASE)
   const r = g.process(msg(BASE + 2000), BASE + 2000)
   expect(r.event).toBe('accepted')
+  expect(r.accepted.map((b) => b.t)).toEqual([BASE + 1000, BASE + 2000])
+  expect(r.accepted[0]).toEqual({ t: BASE + 1000, o: 100, h: 100, l: 100, c: 100 })
   expect(g.gaps).toBe(1)
   expect(g.lastGapMs).toBe(1000)
   expect(g.lastOpen).toBe(BASE + 2000)
 })
 
-test('a large gap is refused and asks for the missing range', () => {
+test('a 4s no-trade hole is carried forward and keeps the feed healthy', () => {
   const g = new KlineGuard()
   g.markOpen()
   g.process(msg(BASE), BASE)
-  const r = g.process(msg(BASE + 5000), BASE + 5000)
-  expect(r).toEqual({ event: 'gap', accepted: [], missingFrom: BASE + 1000, missingTo: BASE + 5000 })
-  expect(g.health(BASE + 5000)).toBe('gap')
+  const r = g.process(msg(BASE + 4000, { o: 101, h: 101.5, l: 100.5, c: 101 }), BASE + 4000)
+  expect(r.event).toBe('accepted')
+  expect(r.accepted.map((b) => b.t)).toEqual([BASE + 1000, BASE + 2000, BASE + 3000, BASE + 4000])
+  expect(r.accepted.slice(0, 3).every((b) => b.c === 100 && b.h === 100 && b.l === 100)).toBe(true)
+  expect(g.health(BASE + 4000)).toBe('healthy')
+  expect(g.gaps).toBe(1)
+  expect(g.lastGapMs).toBe(3000)
+})
+
+test('a gap larger than the carry limit is refused and asks for the missing range', () => {
+  const g = new KlineGuard()
+  g.markOpen()
+  g.process(msg(BASE), BASE)
+  const r = g.process(msg(BASE + 62_000), BASE + 62_000)
+  expect(r).toEqual({ event: 'gap', accepted: [], missingFrom: BASE + 1000, missingTo: BASE + 62_000 })
+  expect(g.health(BASE + 62_000)).toBe('gap')
 })
 
 test('resync replays the contiguous suffix and clears the gap', () => {
-  const g = new KlineGuard()
+  const g = new KlineGuard({ carryMs: 3_000 })
   g.markOpen()
   g.process(msg(BASE), BASE)
   g.process(msg(BASE + 5000), BASE + 5000)
@@ -71,6 +86,17 @@ test('resync replays the contiguous suffix and clears the gap', () => {
   expect(g.health(BASE + 6000)).toBe('healthy')
 })
 
+test('resync keeps a gap after a prefix when the remaining hole is too large to fill', () => {
+  const g = new KlineGuard({ resyncMaxHoleMs: 3_000 })
+  g.markOpen()
+  g.process(msg(BASE), BASE)
+  const accepted = g.resync([bar(BASE + 2000), bar(BASE + 20_000)], BASE + 20_000)
+  expect(accepted.map((b) => b.t)).toEqual([BASE + 1000, BASE + 2000]) // the flat second + the real bar
+  expect(g.lastOpen).toBe(BASE + 2000)
+  expect(g.missingFrom).toBe(BASE + 3000)
+  expect(g.health(BASE + 20_000)).toBe('gap') // the 18s hole is not silently hidden
+})
+
 test('resync sorts, de-duplicates, and ignores bars already applied', () => {
   const g = new KlineGuard()
   g.markOpen()
@@ -80,15 +106,17 @@ test('resync sorts, de-duplicates, and ignores bars already applied', () => {
   expect(g.lastOpen).toBe(BASE + 3000)
 })
 
-test('resync stops at a hole instead of skipping it', () => {
-  const g = new KlineGuard()
+test('resync fills a no-trade hole from the previous close instead of locking the feed', () => {
+  const g = new KlineGuard({ carryMs: 3_000 })
   g.markOpen()
   g.process(msg(BASE), BASE)
   g.process(msg(BASE + 5000), BASE + 5000)
   const accepted = g.resync([bar(BASE + 2000), bar(BASE + 3000)], BASE + 6000)
-  expect(accepted).toEqual([])
-  expect(g.missingFrom).toBe(BASE + 1000)
-  expect(g.health(BASE + 6000)).toBe('gap')
+  expect(accepted.map((b) => b.t)).toEqual([BASE + 1000, BASE + 2000, BASE + 3000])
+  expect(accepted[0]).toEqual({ t: BASE + 1000, o: 100, h: 100, l: 100, c: 100 })
+  expect(g.lastOpen).toBe(BASE + 3000)
+  expect(g.missingFrom).toBeNull()
+  expect(g.health(BASE + 6000)).toBe('healthy')
 })
 
 test('stale exactly at the boundary, unhealthy one millisecond later', () => {

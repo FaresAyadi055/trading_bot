@@ -30,9 +30,21 @@ export interface GuardResult {
 /** What the trail/entry gate is allowed to do right now. */
 export type FeedHealth = 'healthy' | 'stale' | 'gap' | 'down'
 
+export interface KlineGuardOpts {
+  intervalMs?: number
+  staleAfterMs?: number
+  maxMalformed?: number
+  /** Maximum no-trade hole carried forward as flat bars in `process`; a larger hole forces a REST backfill. */
+  carryMs?: number
+  /** Largest REST-confirmed hole `resync` fills flat; a bigger one stays `gap` for a larger backfill. */
+  resyncMaxHoleMs?: number
+}
+
 export class KlineGuard {
   /** Open time of the last accepted closed bar. */
   lastOpen: number | null = null
+  /** Close of the last accepted (or synthetic) bar; used to fill no-trade seconds. */
+  lastClose: number | null = null
   /** Wall-clock of the last message of any kind. */
   lastSeenAt = 0
   /** Wall-clock of the last accepted closed bar. */
@@ -45,18 +57,23 @@ export class KlineGuard {
   missingFrom: number | null = null
   private malformedStreak = 0
   private connDown = true
+  private opts: Required<KlineGuardOpts>
 
-  constructor(private opts = {
-    intervalMs: P.trail.tickSeconds * 1000,
-    staleAfterMs: P.feed.staleAfterMs,
-    gapToleranceMs: P.feed.gapToleranceMs,
-    maxMalformed: P.feed.maxMalformed,
-  }) {}
+  constructor(opts: KlineGuardOpts = {}) {
+    this.opts = {
+      intervalMs: opts.intervalMs ?? P.trail.tickSeconds * 1000,
+      staleAfterMs: opts.staleAfterMs ?? P.feed.staleAfterMs,
+      maxMalformed: opts.maxMalformed ?? P.feed.maxMalformed,
+      carryMs: opts.carryMs ?? P.feed.carryMs,
+      resyncMaxHoleMs: opts.resyncMaxHoleMs ?? P.feed.maxResyncSec * 1000,
+    }
+  }
 
   /**
    * One websocket message. Partial (not closed) messages only refresh `lastSeenAt`: acting on them
-   * would flicker health every second. A duplicate/out-of-order bar is ignored. A gap larger than
-   * `gapToleranceMs` is not accepted; the caller must REST-backfill from `missingFrom`.
+   * would flicker health every second. A duplicate/out-of-order bar is ignored. Missing seconds up
+   * to `carryMs` are filled with flat bars at the previous close (a thin symbol simply did not
+   * trade); a larger hole is not accepted and the caller must REST-backfill from `missingFrom`.
    */
   process(msg: KlineMsg, now = Date.now()): GuardResult {
     if (!valid(msg)) {
@@ -75,14 +92,22 @@ export class KlineGuard {
     if (this.lastOpen != null) {
       const expected = this.lastOpen + this.opts.intervalMs
       const gapMs = msg.t - expected
-      if (gapMs > 0) {
+      if (gapMs > this.opts.carryMs) {
         this.gaps++
         this.lastGapMs = gapMs
-        if (gapMs > this.opts.gapToleranceMs) {
-          this.missingFrom = expected
-          return { event: 'gap', accepted: [], missingFrom: expected, missingTo: msg.t }
-        }
-        // a short hole (thin second) is tolerated; the bar is still applied
+        this.missingFrom = expected
+        return { event: 'gap', accepted: [], missingFrom: expected, missingTo: msg.t }
+      }
+      if (gapMs > 0) {
+        // No-trade seconds are not a data gap: carry the previous close forward. The real bar is
+        // applied afterwards, so a price move inside the hole still triggers on that bar's low.
+        this.gaps++
+        this.lastGapMs = gapMs
+        const accepted: ClosedBar[] = []
+        this.fill(expected, msg.t, this.lastClose ?? bar.o, accepted)
+        accepted.push(bar)
+        for (const b of accepted) this.accept(b, now)
+        return { event: 'accepted', accepted }
       }
     }
     this.accept(bar, now)
@@ -90,31 +115,57 @@ export class KlineGuard {
   }
 
   /**
-   * Replay a REST window after a gap/reconnect. Bars are sorted and de-duplicated, then only the
-   * contiguous suffix starting at `lastOpen + interval` is accepted: a hole stops the replay rather
-   * than silently skipping it. Returns the accepted bars in order.
+   * Replay a REST window after a gap/reconnect. Bars are sorted and de-duplicated. Seconds that REST
+   * confirms have no bar are carried forward as flat bars (the symbol did not trade), so a thin symbol
+   * cannot leave the feed stuck in `gap` forever. A hole larger than the 1h resync limit is not filled
+   * blindly: it stays `gap` for a larger backfill. Returns the accepted bars in order.
    */
   resync(bars: ClosedBar[], now = Date.now()): ClosedBar[] {
     const clean = [...new Map(bars.filter((b) => valid(b)).sort((a, b) => a.t - b.t).map((b) => [b.t, b])).values()]
-    const expectedFirst = this.lastOpen == null ? (clean[0]?.t ?? null) : this.lastOpen + this.opts.intervalMs
-    if (expectedFirst == null) return []
+    if (!clean.length) {
+      if (this.lastOpen != null) this.missingFrom = this.lastOpen + this.opts.intervalMs
+      return []
+    }
+    const expectedFirst = this.lastOpen == null ? clean[0]!.t : this.lastOpen + this.opts.intervalMs
     let expected = expectedFirst
+    let last = this.lastClose
     const accepted: ClosedBar[] = []
+    const maxHole = Math.max(this.opts.intervalMs, this.opts.resyncMaxHoleMs)
+    let hole: number | null = null
     for (const b of clean) {
       if (b.t < expected) continue
-      if (b.t > expected) break // hole: do not skip it
+      if (b.t > expected) {
+        if (last == null) {
+          // We have no previous close (e.g. a restart boundary), so start at the first REST bar
+          // instead of locking the feed on a hole we cannot price.
+          expected = b.t
+        } else {
+          if (b.t - expected > maxHole) { hole = expected; break }
+          this.fill(expected, b.t, last, accepted)
+          expected = b.t
+        }
+      }
       accepted.push(b)
+      last = b.c
       expected += this.opts.intervalMs
     }
     if (accepted.length) {
       for (const b of accepted) this.accept(b, now, false)
       this.lastClosedAt = now
-      this.missingFrom = null
+      // Do not hide a hole after a partially applied prefix: the feed must stay `gap` until the
+      // larger backfill covers it (accept() clears missingFrom on every applied bar).
+      this.missingFrom = hole
       this.malformedStreak = 0
     } else if (this.lastOpen != null) {
-      this.missingFrom = expectedFirst
+      this.missingFrom = hole ?? expectedFirst
     }
     return accepted
+  }
+
+  /** Continue from a known bar (a restart boundary) without replaying it. */
+  seedAt(t: number, close?: number | null): void {
+    this.lastOpen = t
+    if (Number.isFinite(close) && (close as number) > 0) this.lastClose = close as number
   }
 
   /** Health for decisions. A stale/down feed forbids trailing and new entries. */
@@ -135,10 +186,17 @@ export class KlineGuard {
 
   private accept(bar: ClosedBar, now: number, bumpSeen = true) {
     this.lastOpen = bar.t
+    this.lastClose = bar.c
     this.lastClosedAt = now
     if (bumpSeen) this.lastSeenAt = now
     this.missingFrom = null
     this.malformedStreak = 0
+  }
+
+  /** Flat bars for seconds with no trade, priced at the previous close. */
+  private fill(from: number, to: number, close: number, out: ClosedBar[]) {
+    const step = this.opts.intervalMs
+    for (let t = from; t < to; t += step) out.push({ t, o: close, h: close, l: close, c: close })
   }
 }
 

@@ -22,8 +22,9 @@
 | caps | **breakout term peaks at ~1.0 ATR then declines** (or keep cap plus the 2 ATR gate); volume cap 3.0× | A 3 ATR breakout shouldn't score the same as a 1 ATR one |
 | dataOk | **≥ 400 bars**, contiguous, finite | Matches the EMA warmup |
 | costs: fee | **0.001/side** (0.00075 with BNB) | Keep |
-| costs: slip | **0.001-0.002 for alts**, tiered by volume/spread (0.0005 for BTC/ETH) | Mid-cap alts at breakout opens cost more |
+| costs: slip | **0.001-0.002 for alts**, tiered by 1h-bar dollar volume (0.0005 for BTC/ETH; 10 bps ≥ $25M/bar, 15 bps ≥ $6.25M/bar) | Mid-cap alts at breakout opens cost more; thresholds are the 4h $100M/$25M divided by four |
 | costs: stop slip | **stress test at 5×** | Stops fill in the worst conditions |
+| cost gate | **round-trip cost ≤ 0.30 × the 3.5 ATR risk** (rescaled from the 4h 0.15) | A 1h ATR is about half a 4h ATR, so 0.30 keeps the same absolute cost allowance |
 
 ## Universe Filter Conditions:
 ## Universe filter for Donchian-40 / EMA200 / 1h long-only

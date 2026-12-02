@@ -1,4 +1,4 @@
-# AGENTS.md — project status, architecture and remaining tasks (Donchian-only, schema v9)
+# AGENTS.md — project status, architecture and remaining tasks (Donchian-only, schema v13)
 
 Read `README.md` first. Strategy + universe source of truth: `bot/BOT_SPEC.md` (Donchian-40 / EMA200, locked
 configuration). Keep this file current when you change anything.
@@ -57,7 +57,7 @@ everything it owns. `notifications` is a transient outbox.
   list. `bots.assets` is a snapshot of the global selected universe, refreshed by `syncUniverseToBots()` (a held symbol
   is always kept). The worker fetches exactly that set.
 - The universe is global, not per bot. It is rebuilt twice a day (00:00 and 11:45 UTC) or on `POST /api/universe/refresh`,
-  and its maximum size lives in `meta.universe_max_assets` (API-editable, default 50).
+  and its maximum size lives in `meta.universe_max_assets` (API-editable, default 60).
 - Between scans the worker only fetches the 1h candle tails for the selected symbols; a delisted / non-trading symbol is
   deselected by the next scan (never a symbol with an open position).
 - Referenced-but-not-pulled symbols keep their stored candles; on resume the worker fetches forward from the newest
@@ -140,6 +140,8 @@ carries `Strategy: Donchian (A)`.
       market-sell backstop; Convert removed.
 - [x] Schema v5 + v4 → v5 migration (paper tables); README / AGENT / schema.sql / openapi.yml updated.
 - [x] HTTP hardening (HTTPS guard, session cookie, rate limits, security headers) wired into the app.
+- [x] Dynamic range trail wired (schema v13): per-bot `trail_mode`, 1s kline feed + REST backfill, trail-service exits,
+      and a `feed_unhealthy` entry gate. Classic bots keep the 15s/REST ATR stop.
 
 ## Remaining tasks
 - [ ] **Exercise paper mode end to end** (`MODE=test`): copied database, fake capital, simulated buy/sell/stop fills,
@@ -150,9 +152,7 @@ carries `Strategy: Donchian (A)`.
       entries; the order is findable by its client id. A `reconcile` pass should adopt or unwind it.
 - [ ] Withdraw / unrelated balances: the ledger counts the *whole* free USDT of the account.
 - [ ] Score / regime thresholds are uncalibrated phase-1 guesses (spec §16); run ablations.
-- [ ] Wire the 1s feed/trail into stop management (Phase 4 of `bot/TRAIL_PLAN.md`): the modules are built,
-      the engine still owns the classic 15s/REST stop. Keep the websocket for stop slippage between
-      `STOP_POLL_SECONDS` checks.
+- [ ] Paper-soak the wired 1s dynamic trail for a week and compare it with classic bots (`bot/TRAIL_PLAN.md` §9).
 - [ ] Dashboard: pagination for very long transaction logs; per-bot candle/feature inspector; an events view
       (`GET /api/bots/:id/events` already serves it).
 - [ ] Optional: per-bot Telegram toggles, token rotation endpoint.

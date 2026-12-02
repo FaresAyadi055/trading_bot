@@ -82,6 +82,30 @@ test('an ambiguous order is recovered with its commission from myTrades', async 
   expect(f.usdt).toBeCloseTo(100, 10)
 })
 
+test('an ambiguous IOC that partially fills then expires books the executed quantity', async () => {
+  const { SpotExchange, ExchangeError } = await import('../src/exchange')
+  const ex = new SpotExchange()
+  let posted = 0
+  ;(ex as any).c = {
+    call: async (method: string, path: string, params: any) => {
+      if (path === '/api/v3/exchangeInfo') return filters()
+      if (path === '/api/v3/order' && method === 'POST') { posted++; throw new ExchangeError('timeout', 0, null, true) }
+      if (path === '/api/v3/order' && method === 'GET') {
+        expect(params.origClientOrderId).toBe('tb1bpartial')
+        return { symbol: 'BTCUSDT', side: 'BUY', orderId: 23, status: 'EXPIRED', executedQty: '0.4', cummulativeQuoteQty: '40' }
+      }
+      if (path === '/api/v3/myTrades') return [{ commissionAsset: 'BTC', commission: '0.0004' }]
+      throw new Error(`unexpected ${path}`)
+    },
+  }
+
+  const f = await ex.buy('BTCUSDT', 100, { clientId: 'tb1bpartial' })
+  expect(posted).toBe(1) // never re-sends
+  expect(f.qty).toBeCloseTo(0.3996, 10) // the executed quantity is booked, not dropped
+  expect(f.usdt).toBeCloseTo(40, 10)
+  expect(f.feeUsdt).toBeCloseTo(0.04, 10)
+})
+
 test('the STOP_LOSS_LIMIT fallback recovers by its own client id', async () => {
   const { SpotExchange, ExchangeError } = await import('../src/exchange')
   const ex = new SpotExchange()

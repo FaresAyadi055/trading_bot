@@ -182,7 +182,9 @@ export class SpotExchange implements Exchange {
       // ambiguous failure: the order may exist. Resolve by client id before reporting an error (never double-execute).
       if (clientId && e instanceof ExchangeError && (e.retryable || e.status === 0)) {
         const x = await this.c.call('GET', '/api/v3/order', { symbol, origClientOrderId: clientId }).catch(() => null)
-        if (x?.status === 'FILLED') {
+        // An IOC can partially fill and then expire: any executed quantity must be booked, not thrown
+        // away as a failed buy (the coins would exist but the bot would not own them).
+        if (x && Number(x.executedQty) > 0) {
           // GET /api/v3/order has no fills array: read the real commission from myTrades, like orderStatus.
           const fills = await this.fillsForOrder(symbol, String(x.orderId))
           return { ...x, symbol, fills }

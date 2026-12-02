@@ -47,9 +47,17 @@ function failure(botId: string, what: 'BUY' | 'SELL' | 'STOP', symbol: string, e
   console.error(`[live] bot ${botId} ${what} ${symbol} failed:`, errText(e))
 }
 
-/** Execute whatever the bot is waiting for (one order at a time per bot). */
-export async function executeBot(botId: string, now = Date.now()): Promise<void> {
-  if (busy.has(botId)) return
+/**
+ * Execute whatever the bot is waiting for (one order at a time per bot).
+ * `waitMs` lets a time-critical caller (the 1s trail exit) wait for an in-flight stop reconciliation
+ * instead of returning and leaving the exit to the next 15s monitor tick.
+ */
+export async function executeBot(botId: string, now = Date.now(), waitMs = 0): Promise<void> {
+  if (busy.has(botId)) {
+    const until = Date.now() + waitMs
+    while (busy.has(botId) && Date.now() < until) await new Promise((r) => setTimeout(r, 20))
+    if (busy.has(botId)) return
+  }
   busy.add(botId)
   try {
     const { st } = loadState(botId)

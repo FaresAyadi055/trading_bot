@@ -228,14 +228,17 @@ second before the close and must not flicker the feed between healthy and unheal
 `health(now)` is the decision value (`healthy | stale | gap | down`):
 - `!msg.closed` → `partial`, refresh `lastSeenAt` only.
 - `msg.t <= lastOpen` → `duplicate`, ignore (also covers out-of-order).
-- `msg.t > lastOpen + interval` → if the hole is ≤ `gapToleranceMs` (3s) accept the bar and
-  count it; otherwise `gap` with `missingFrom`/`missingTo` and no accepted bar.
+- `msg.t > lastOpen + interval` → if the hole is ≤ `carryMs` (60s) carry the previous close
+  forward as flat bars and accept them with the real bar; otherwise `gap` with
+  `missingFrom`/`missingTo` and no accepted bar.
 - malformed fields/OHLC → `malformed`; more than 5 in a row makes health `down`.
-- accepted → `lastOpen = t`, `lastClosedAt = now`, `missingFrom = null`.
+- accepted → `lastOpen = t`, `lastClose = c`, `lastClosedAt = now`, `missingFrom = null`.
 
-`resync(restBars, now)`: sort, dedupe, discard `≤ lastOpen`, accept only the contiguous
-suffix from `lastOpen + interval` (a hole stops the replay instead of silently skipping),
-then `lastClosedAt = now`, `missingFrom = null`. Returns the accepted bars in order.
+`resync(restBars, now)`: sort, dedupe, discard `≤ lastOpen`; seconds REST confirms have no
+bar are carried forward as flat bars at the previous close (a thin symbol did not trade), so
+a hole cannot leave the feed stuck in `gap`. A hole larger than the 1h resync limit is not
+filled blindly and stays `gap` for a larger backfill. Then `lastClosedAt = now`,
+`missingFrom = null`. Returns the accepted bars in order.
 
 `health(now)`: `down` if the socket is down or too many malformed messages; `down` before
 the first closed bar; `gap` while `missingFrom` is set; `stale` when

@@ -12,7 +12,7 @@ import { FeedManager, setCurrentFeed, type FeedLike, type FeedOpts } from './fee
 import type { FeedHealth } from './feed_guard'
 import { newFx } from './types'
 
-type Runner = (botId: string, now?: number) => Promise<void>
+type Runner = (botId: string, now?: number, waitMs?: number) => Promise<void>
 
 export class TrailService {
   private acquired = new Set<string>()
@@ -61,7 +61,7 @@ export class TrailService {
         saveState(bot.id, cur, last)
         writeFx(bot.id, fx)
       })
-      if (exited) void this.run(bot.id).catch((e) => console.error('[trail] exit', bot.id, e))
+      if (exited) this.runExit(bot.id)
     }
   }
 
@@ -88,7 +88,7 @@ export class TrailService {
         writeFx(bot.id, fx)
         exited = true
       })
-      if (exited) void this.run(bot.id).catch((e) => console.error('[trail] recovery exit', bot.id, e))
+      if (exited) this.runExit(bot.id)
     }
   }
 
@@ -114,7 +114,7 @@ export class TrailService {
         writeFx(bot.id, fx)
         exited = true
       })
-      if (exited) void this.run(bot.id).catch((e) => console.error('[trail] gap exit', bot.id, e))
+      if (exited) this.runExit(bot.id)
     }
   }
 
@@ -146,6 +146,15 @@ export class TrailService {
     }
   }
 
+  /**
+   * Run the live executor for an exit. `executeBot` normally returns immediately when another order
+   * for the bot is in flight; ask it to wait briefly so a 1s trail exit is not deferred to the 15s
+   * monitor tick. A failed sell still falls back to the monitor's retry/back-off path.
+   */
+  private runExit(botId: string): void {
+    void this.run(botId, undefined, 5_000).catch((e) => console.error('[trail] exit', botId, e))
+  }
+
   private exitNow(
     st: NonNullable<ReturnType<typeof loadState>['st']>,
     pos: NonNullable<NonNullable<ReturnType<typeof loadState>['st']>['position']>,
@@ -161,8 +170,6 @@ export class TrailService {
     pos.ratcheted = pos.stop > pos.initialStop
   }
 }
-
-interface ClosedBarLike { t: number; o: number; h: number; l: number; c: number }
 
 // ---------------------------------------------------------------- process-wide service
 let active: TrailService | null = null
