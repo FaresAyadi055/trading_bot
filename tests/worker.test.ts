@@ -77,7 +77,7 @@ test('universe scan: 1h bars only, one request per candidate, volume + median fr
   }
 }, 30_000)
 
-test('universe scan: Monitoring tag is dropped live and kept in paper mode', async () => {
+test('universe scan: Monitoring is always dropped', async () => {
   const now = Date.now()
   const openBar = Math.floor(now / BAR_MS) * BAR_MS
   const PX = 100
@@ -101,7 +101,7 @@ test('universe scan: Monitoring tag is dropped live and kept in paper mode', asy
       return Response.json(rows)
     },
   })
-  const scan = async (allowMonitoring: boolean): Promise<any> => {
+  const scan = async (): Promise<any> => {
     const worker = new Worker(new URL('../src/worker.ts', import.meta.url))
     try {
       return await new Promise((resolve, reject) => {
@@ -112,26 +112,19 @@ test('universe scan: Monitoring tag is dropped live and kept in paper mode', asy
         }
         worker.postMessage({
           type: 'config', base: `http://localhost:${server.port}`, delay: 10,
-          tagsUrl: `http://localhost:${server.port}/tags`, allowMonitoring, symbols: [], force: true,
+          tagsUrl: `http://localhost:${server.port}/tags`, symbols: [], force: true,
         })
         worker.postMessage({ type: 'universe', id: 1, maxAssets: 10, slot: 0 })
       })
     } finally { worker.terminate() }
   }
   try {
-    // Live: Monitoring is an eligibility failure, so the asset never reaches the kline scan.
-    const live = await scan(false)
+    // Monitoring is an eligibility failure, so the asset never reaches the kline scan.
+    const live = await scan()
     expect(live.type).toBe('universeResult')
     expect(live.counts.eligible).toBe(1)
     expect(live.selected).toEqual(['BTCUSDT'])
     expect(live.rows.some((r: any) => r.symbol === 'MONUSDT')).toBe(false)
-
-    // Paper mode: the same asset is evaluated and selected.
-    const paper = await scan(true)
-    expect(paper.type).toBe('universeResult')
-    expect(paper.counts.eligible).toBe(2)
-    expect(paper.selected).toEqual(['BTCUSDT', 'MONUSDT'])
-    expect(paper.rows.find((r: any) => r.symbol === 'MONUSDT').selected).toBe(true)
   } finally {
     server.stop(true)
   }

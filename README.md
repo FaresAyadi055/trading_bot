@@ -67,7 +67,7 @@ bun run smoke               # end-to-end: app + worker against a mock Binance an
 - **No manual asset selection.** A dynamic universe filter (`src/universe.ts`) is rebuilt twice a day, at **00:00 and
   11:45 UTC**, using three layers: (1) eligibility from `exchangeInfo` plus Binance's public product metadata (TRADING,
   USDT quote, spot, no `Monitoring`- or `bStocks`-tagged, stable, leveraged or wrapped assets; `Seed` listings are
-  allowed; `Monitoring` is allowed in paper mode `MODE=test`, where no real funds are at risk),
+  allowed — the same rule in paper and live mode),
   (2) 24h quote volume ≥ $2M over closed 1h bars **and** a 30-day median daily dollar volume ≥ $1.5M,
   (3) at least 450 contiguous 1h bars. Survivors are ranked by 24h volume and
   capped at the configured maximum (default 60). The maximum number of assets is stored in the database and editable from the
@@ -96,9 +96,7 @@ bun run smoke               # end-to-end: app + worker against a mock Binance an
 ## Dashboard
 `/bot` (alias `/bot/dashboard`): sign in with the access token (exchanged for an HttpOnly session cookie). A **LIVE**
 (red) / **TEST** (amber, paper trading) badge shows the mode. The **universe panel** shows the selected assets, the
-candidate count, the last refresh and the configurable maximum (with a manual refresh button). In test mode a
-**global score threshold** panel sets one minimum score for every bot and asset (it replaces the per-regime minimum;
-empty = regime table). The **capital panel**
+candidate count, the last refresh and the configurable maximum (with a manual refresh button). The **capital panel**
 shows actual capital, allocated, unallocated, USDT free / locked, drift warnings and each bot's share; in test mode it
 also has **+ add test capital** to credit fake USDT. Per bot: equity / P/L, position and strategy, regime and
 protections, analytics and the transaction log.
@@ -177,6 +175,7 @@ also releases an active cooldown immediately (the counter is simply ignored and 
 | `TEST_DB_RESET` | 0 | `1` = re-copy the live database and reset the paper account on boot (test mode) |
 | `BINANCE_BASE_URL` | `https://api.binance.com` | execution + account endpoint (live mode only) |
 | `BINANCE_DATA_URL` | `https://api.binance.com` | public candles / universe / paper prices (mainnet in both modes) |
+| `BINANCE_WS_URL` | `wss://stream.binance.com:9443` | public websocket base (dashboard live prices, 1s trail feed); mainnet in both modes |
 | `UNIVERSE_TAGS_URL` | Binance product metadata | `Monitoring` / `bStocks` tags for the universe filter; empty disables the tag layer |
 | `FETCH_DELAY_MS` | 5000 | wait after each 1h boundary before fetching |
 | `STOP_POLL_SECONDS` | 15 | resting-stop reconciliation + backstop period (min 5) |

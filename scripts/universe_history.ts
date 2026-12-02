@@ -132,12 +132,11 @@ async function main() {
   console.error(`[range] ${iso(startDay)} .. ${iso(endDay)} (${anchors.length} daily snapshots at 00:00 UTC)`)
   console.error(`[fetch] klines from ${isoHour(fetchStart)}`)
 
-  // Same mode rule as the bot: MODE=test (paper) keeps Monitoring-tagged assets, live excludes them.
-  const allowMonitoring = (process.env.MODE ?? '').toLowerCase() === 'test'
+  // Same rule as the bot: Monitoring and bStocks are excluded in every mode.
   const info = await exchangeInfo()
   const tags = await symbolTags()
-  const eligible = info.filter((s) => eligibleSymbol({ ...s, tags: tags.get(s.symbol) }, { allowMonitoring }))
-  console.error(`[exchange] ${info.length} symbols, ${eligible.length} eligible under today's filter${allowMonitoring ? ' (MODE=test: Monitoring allowed)' : ''}`)
+  const eligible = info.filter((s) => eligibleSymbol({ ...s, tags: tags.get(s.symbol) }))
+  console.error(`[exchange] ${info.length} symbols, ${eligible.length} eligible under today's filter`)
 
   const maxAssets = Number(process.argv[2] ?? P.universe.maxDefault)
   console.error(`[cap] maxAssets=${maxAssets}`)

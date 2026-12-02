@@ -30,12 +30,8 @@ export function scoreStrategy(strategy: Strat, row: Row, rsPct: number): number 
   return num / den
 }
 
-/**
- * Minimum score a signal must reach. `override` (MODE=test global threshold) replaces the per-regime value when set;
- * `null`/undefined keeps the regime table (plus the optional universe-size adjustment).
- */
-export function effectiveMinScore(state: number, universeSize: number, override?: number | null): number {
-  if (override != null && Number.isFinite(override)) return Math.max(0, Math.min(1, override))
+/** Minimum score a signal must reach: the per-regime value plus the optional universe-size adjustment. */
+export function effectiveMinScore(state: number, universeSize: number): number {
   let base = P.regime.table[state]!.minScore
   const adj = P.regime.universeSizeAdjust
   if (adj.enabled && universeSize > adj.reference) base += Math.min(adj.maxAdd, adj.addPerDoubling * Math.log2(universeSize / adj.reference))

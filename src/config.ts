@@ -41,6 +41,12 @@ const host = process.env.HOST?.trim() || '127.0.0.1'
 const browseHost = host === '0.0.0.0' || host === '::' || host === '[::]' ? 'localhost' : host
 const baseUrl = (process.env.BASE_URL?.trim() || `http://${browseHost}:${port}`).replace(/\/$/, '')
 
+const dataBase = strip(process.env.BINANCE_DATA_URL ?? 'https://api.binance.com')
+// Binance serves market streams on its dedicated stream host, not on the REST host.
+const defaultWsBase = /^https?:\/\/api\.binance\.com$/.test(dataBase)
+  ? 'wss://stream.binance.com:9443'
+  : dataBase.replace(/^http/, 'ws')
+
 export const config = {
   mode,
   port,
@@ -63,7 +69,12 @@ export const config = {
   /** What the dashboard/status should show as the execution venue. */
   executionBase: mode === 'test' ? 'paper' : binanceBase,
   /** Public market data (candles, symbol list, paper prices). Always mainnet. */
-  dataBase: strip(process.env.BINANCE_DATA_URL ?? 'https://api.binance.com'),
+  dataBase,
+  /**
+   * Public websocket base for live prices (dashboard) and the dynamic trail's 1s klines.
+   * `BINANCE_WS_URL` overrides it; otherwise Binance's stream host for mainnet data.
+   */
+  binanceWs: strip(process.env.BINANCE_WS_URL?.trim() || defaultWsBase),
   /** Binance product metadata used for the Monitoring / bStocks tags (not exposed by exchangeInfo). Empty disables it. */
   universeTagsUrl: process.env.UNIVERSE_TAGS_URL !== undefined
     ? process.env.UNIVERSE_TAGS_URL.trim()

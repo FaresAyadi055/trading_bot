@@ -19,8 +19,6 @@ const MIN_GAP_MS = 40
 let base = 'https://api.binance.com'
 let delay = 5000
 let tagsUrl = ''
-/** MODE=test (paper): keep `Monitoring`-tagged assets. Defaults to the live behaviour until config arrives. */
-let allowMonitoring = false
 let symbols: { symbol: string; since: number | null }[] = []
 let timer: ReturnType<typeof setTimeout> | null = null
 let running = false
@@ -193,7 +191,7 @@ async function scanUniverse(req: UniverseReq) {
     await awaitIdle()
     const info = await exchangeInfo()
     const tags = await symbolTags()
-    const eligible = info.filter((s) => eligibleSymbol({ ...s, tags: tags.get(s.symbol) }, { allowMonitoring }))
+    const eligible = info.filter((s) => eligibleSymbol({ ...s, tags: tags.get(s.symbol) }))
     const ticker = await ticker24h()
     // The ticker is only a cheap pre-filter: the exact 24h volume is re-measured from closed 1h candles below.
     // Half the floor leaves room for the difference between the rolling window and the bar-aligned one.
@@ -252,7 +250,7 @@ async function scanUniverse(req: UniverseReq) {
 self.onmessage = (e) => {
   const m = e.data
   if (m.type === 'config') {
-    base = m.base; delay = m.delay; tagsUrl = m.tagsUrl ?? ''; allowMonitoring = m.allowMonitoring === true
+    base = m.base; delay = m.delay; tagsUrl = m.tagsUrl ?? ''
     const had = new Set(symbols.map((s) => s.symbol))
     const changed = m.symbols.some((s: any) => !had.has(s.symbol))
     symbols = m.symbols

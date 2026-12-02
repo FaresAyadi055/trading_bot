@@ -1,6 +1,5 @@
 import { test, expect } from 'bun:test'
 import { costMetrics, effectiveMinScore, evaluateSymbol } from '../src/strategy'
-import { getGlobalMinScore, setGlobalMinScore } from '../src/settings'
 import type { Row } from '../src/features'
 
 const row = (over: Partial<Row> = {}): Row => ({
@@ -64,29 +63,9 @@ test('cost gate: a zero/negative price fails closed', () => {
   expect(m.targetCostMultiple).toBe(0)
 })
 
-test('minimum score: the regime table applies unless a global override is set', () => {
-  const NEUTRAL = 1
+test('minimum score: the regime table applies', () => {
+  const BEAR = 0, NEUTRAL = 1, BULL = 2
+  expect(effectiveMinScore(BEAR, 5)).toBeCloseTo(0.8, 10)
   expect(effectiveMinScore(NEUTRAL, 5)).toBeCloseTo(0.6, 10)
-  // the MODE=test global threshold replaces the regime value (it may lower or raise it)
-  expect(effectiveMinScore(NEUTRAL, 5, 0.2)).toBeCloseTo(0.2, 10)
-  expect(effectiveMinScore(NEUTRAL, 5, 0.95)).toBeCloseTo(0.95, 10)
-  // null/undefined keep the regime table; out-of-range values are clamped
-  expect(effectiveMinScore(NEUTRAL, 5, null)).toBeCloseTo(0.6, 10)
-  expect(effectiveMinScore(NEUTRAL, 5, -1)).toBe(0)
-  expect(effectiveMinScore(NEUTRAL, 5, 2)).toBe(1)
-})
-
-test('global score setting: stored in meta, clamped to 0..1, clear restores the regime table', () => {
-  try {
-    setGlobalMinScore(null)
-    expect(getGlobalMinScore()).toBeNull()
-    expect(setGlobalMinScore(1.7)).toBe(1)
-    expect(getGlobalMinScore()).toBe(1)
-    setGlobalMinScore(0.42)
-    expect(getGlobalMinScore()).toBeCloseTo(0.42, 10)
-    expect(setGlobalMinScore(null)).toBeNull()
-    expect(getGlobalMinScore()).toBeNull()
-  } finally {
-    setGlobalMinScore(null) // never leak the knob into another test file
-  }
+  expect(effectiveMinScore(BULL, 5)).toBeCloseTo(0.45, 10)
 })

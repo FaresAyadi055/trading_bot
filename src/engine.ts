@@ -25,8 +25,6 @@ const hhmm = (t: number) => new Date(t).toISOString().slice(11, 16)
 /** `live`: the engine only DECIDES (pending orders / exitNow); src/live.ts places the real order and books the actual fill. */
 export interface StepOpts {
   now: number; fresh: boolean; live?: boolean
-  /** MODE=test: global score threshold that replaces the per-regime minimum for every symbol (null = regime table). */
-  globalMinScore?: number | null
 }
 /** An executed order as reported by the exchange layer. */
 export interface RealFill { qty: number; usdt: number; feeUsdt: number; orderRef: string }
@@ -369,7 +367,7 @@ function scan(bot: BotRow, st: BotState, rows: Map<string, Row>, live: Row[], i:
     return
   }
 
-  const minScore = effectiveMinScore(st.regime.state, live.length, o.globalMinScore ?? null)
+  const minScore = effectiveMinScore(st.regime.state, live.length)
   const rs = crossSection(new Map(live.map((r) => [r.symbol, r.relReturn])))
   const picks: Pick[] = []
   for (const r of live) {

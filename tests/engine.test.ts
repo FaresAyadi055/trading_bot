@@ -98,11 +98,6 @@ test('validation: hand-written parsing, capital and universe config', () => {
   expect(e.issues.length).toBeGreaterThanOrEqual(1)
   expect(m.v.parseUniverseConfig({ maxAssets: 25 })).toEqual({ maxAssets: 25 })
   expect(() => m.v.parseUniverseConfig({ maxAssets: 0 })).toThrow()
-  expect(m.v.parseScoreConfig({ minScore: 0.55 })).toEqual({ minScore: 0.55 })
-  expect(m.v.parseScoreConfig({ minScore: null })).toEqual({ minScore: null })
-  expect(() => m.v.parseScoreConfig({ minScore: 1.5 })).toThrow()
-  expect(() => m.v.parseScoreConfig({ minScore: '0.5' })).toThrow()
-  expect(() => m.v.parseScoreConfig({})).toThrow()
   expect(m.v.parseWhen(undefined)).toBe('after_exit')
   expect(() => m.v.parseWhen('later')).toThrow()
 })
@@ -540,33 +535,4 @@ test('blocked trades: cooldown and the score filter are reported once, with stra
   stepBot(bot, st, new Map([['XUSDT', row('XUSDT', { signalA: true, persistenceEr: 1, volRatio: 3, close: 106 })]]), END, fx, { now: Date.now(), fresh: true })
   expect(st.pending?.strategy).toBe('A')
   expect(fx.notes.find((n: any) => n.kind === 'entry_queued')!.text).toContain('Donchian (A)')
-})
-
-test('global score override: replaces the regime minimum for the scan (test knob)', async () => {
-  const { stepBot, newBotState } = await import('../src/engine')
-  const { newFx } = await import('../src/types')
-  const row = (o: any = {}) => ({
-    symbol: 'XUSDT', t: END, open: 100, high: 105, low: 99, close: 104, volume: 500, ema200: 90, atr14: 2, donchian40: 102, donchianLow40: 98,
-    volRatio: 1.3, persistenceEr: 0.2, relReturn: 0.1, atrPctPctl: 0.5, volumeUsdMedian: 1e9,
-    dataOk: true, signalA: false, ...o,
-  })
-  const bot: any = { id: 'gs', name: 'gs', assets: ['XUSDT'], initial_capital: 1000, cash: 1000, status: 'active', pending_action: [] }
-  const mid = row({ signalA: true, persistenceEr: 0.1, volRatio: 1.25 })
-  const strong = row({ signalA: true, persistenceEr: 1, volRatio: 3, close: 106 })
-
-  // mid-strength signal is below the NEUTRAL regime minimum (0.60)...
-  let st = newBotState(1000); let fx = newFx()
-  stepBot(bot, st, new Map([['XUSDT', mid]]), END, fx, { now: Date.now(), fresh: true })
-  expect(st.pending).toBeNull()
-
-  // ...but a lower global threshold lets it through
-  st = newBotState(1000); fx = newFx()
-  stepBot(bot, st, new Map([['XUSDT', mid]]), END, fx, { now: Date.now(), fresh: true, globalMinScore: 0.2 })
-  expect(st.pending?.symbol).toBe('XUSDT')
-
-  // a higher global threshold blocks even a signal that clears the regime table
-  st = newBotState(1000); fx = newFx()
-  stepBot(bot, st, new Map([['XUSDT', strong]]), END, fx, { now: Date.now(), fresh: true, globalMinScore: 0.99 })
-  expect(st.pending).toBeNull()
-  expect(fx.notes[0].text).toContain('score below regime minimum')
 })

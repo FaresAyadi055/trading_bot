@@ -42,6 +42,41 @@ export const P = {
   },
   maxHoldBars: 48,
 
+  /**
+   * Dynamic range trailing stop (bot/TRAIL_PLAN.md §4). Evaluated once per closed 1s kline for
+   * dynamic-mode positions; it replaces the close-based ATR trail / break-even for those bots.
+   * `scale = (atr / entry)^2 / atrSeconds` converts the 1h ATR into a per-tick variance, so
+   * `windowTicks = 60` is one minute of 1s returns.
+   */
+  trail: {
+    /** B0 = stopAtr * atr14, frozen at the real fill. */
+    stopAtr: 2.0,
+    windowTicks: 60,
+    tickSeconds: 1,
+    atrSeconds: 3600,
+    kUp: 0.25,
+    kDown: 0.5,
+    gDown: 1.0,
+    downCap: 2.0,
+    /** 1s closes kept, including the current one (W + 1). */
+    seedBars: 61,
+  },
+
+  /** 1s kline feed guard (bot/TRAIL_PLAN.md §5). Locked defaults; transport URL lives in config. */
+  feed: {
+    /** A closed bar older than this means the feed is stale. Closed bars arrive every second. */
+    staleAfterMs: 3_000,
+    /** Gaps up to this many seconds are accepted (no REST round-trip); larger gaps force a backfill. */
+    gapToleranceMs: 3_000,
+    /** Consecutive malformed messages before the socket is considered down. */
+    maxMalformed: 5,
+    backoffBaseMs: 500,
+    backoffCapMs: 30_000,
+    backoffJitter: 0.2,
+    /** Longest gap replayed from 1s REST; older gaps use the 1m fallback. */
+    maxResyncSec: 3_600,
+  },
+
   score: {
     breakoutCapAtr: 1.0,
     volumeCapRatio: 3.0,

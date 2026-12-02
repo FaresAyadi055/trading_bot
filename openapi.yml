@@ -92,7 +92,7 @@ components:
           description: Per-bot regime and protections (BOT_SPEC §8, §9.4)
           properties:
             regime: { type: string, enum: [BULL, NEUTRAL, BEAR] }
-            minScore: { type: number, description: effective minimum score (regime table, or the MODE=test global override) }
+            minScore: { type: number, description: effective minimum score from the regime table }
             cooldownLeft: { type: integer }
             paused: { type: boolean }
             pauseUntilBar: { type: integer, nullable: true }
@@ -196,10 +196,10 @@ paths:
       summary: Service status (worker state, candle windows, schema/strategy versions, which symbols are pulled)
       description: |
         `symbolsTracked` = assets listed by an active bot; `symbolsPulled` = assets the worker actually fetches (a bot in a
-        trade only needs its own asset); `symbolsPaused` = tracked but not pulled. Also returns `binanceBase` (used by the
-        dashboard for live prices), `universe` (selection size, max, candidates, last refresh, scan progress, last error)
-        and `strategy` (Donchian version). `score` reports the MODE=test global minimum score (`globalMin`, null when unset
-        or live) and the per-regime `regimeMin` values it replaces. Live-version fields: `mode` (`live`|`test`), `exchange` (execution backend),
+        trade only needs its own asset); `symbolsPaused` = tracked but not pulled. Also returns `binanceBase` (public
+        market-data REST host) and `binanceWs` (Binance stream base the dashboard uses for live prices), `universe`
+        (selection size, max, candidates, last refresh, scan progress, last error)
+        and `strategy` (Donchian version). Live-version fields: `mode` (`live`|`test`), `exchange` (execution backend),
         `executionBase`, `auth` and `secure`. `tunnel` (when `TUNNEL=true`) reports the cloudflared supervisor:
         `state` (`starting`|`up`|`down`|`stopped`), the current public `url`, `restarts` and `lastExitCode`. There is no
         connectivity heartbeat: Telegram alerts are emitted only for failed functional API requests, rejected orders,
@@ -260,28 +260,6 @@ paths:
         '409':
           description: A scan is already running
           content: { application/json: { schema: { type: object, properties: { started: { type: boolean } } } } }
-  /api/score/config:
-    put:
-      summary: Set the MODE=test global minimum score (one threshold for every bot and asset)
-      description: |
-        Stored in `meta.score_min_test` and applied on the next evaluated bar to every bot and asset, **replacing** the
-        per-regime minimum (BULL 0.45 / NEUTRAL 0.60 / BEAR 0.80). `null` clears the override and restores the regime
-        table. Open positions are unaffected. Refused with `400 global_score_threshold_is_test_mode_only` in live mode.
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              type: object
-              required: [minScore]
-              properties:
-                minScore: { type: number, nullable: true, minimum: 0, maximum: 1, example: 0.6, description: '0..1, or null to clear' }
-      responses:
-        '200':
-          description: Saved (or cleared)
-          content: { application/json: { schema: { type: object, properties: { minScore: { type: number, nullable: true } } } } }
-        '400': { $ref: '#/components/responses/Invalid' }
-        '401': { $ref: '#/components/responses/Unauthorized' }
   /api/capital:
     get:
       summary: Account capital vs bot sub-allocations (allocated / unallocated, drift check)

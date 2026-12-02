@@ -65,22 +65,65 @@ async function api(method,path,body){
   }
   return j;
 }
-// Live prices come straight from Binance (never proxied through the Hono server).
-const BASE=()=>status?.binanceBase||'https://api.binance.com';
-async function loadPrices(){
-  const held=[...new Set(bots.filter(b=>b.position).map(b=>b.position.symbol))];
-  if(!held.length)return;
-  try{
-    const r=await fetch(BASE()+'/api/v3/ticker/price?symbols='+encodeURIComponent(JSON.stringify(held)));
-    for(const x of await r.json())prices[x.symbol]=+x.price;
-  }catch{}
+// Live prices stream straight from Binance over a websocket (never proxied through the Hono server),
+// so the dashboard does not poll `ticker/price` every refresh. One combined miniTicker stream for
+// the assets currently held; it re-subscribes when the set of positions changes.
+let priceWS=null,priceKey='',priceRetry=0,priceReconnect=null,renderTimer=null;
+const wsBase=()=>String(status?.binanceWs||'wss://stream.binance.com:9443').replace(/^http/,'ws').replace(/\/+$/,'');
+const heldSymbols=()=>[...new Set(bots.filter(b=>b.position).map(b=>b.position.symbol))].sort();
+function scheduleRender(){
+  if(renderTimer)return;
+  renderTimer=setTimeout(()=>{renderTimer=null;if(authed)render()},250);
+}
+function stopPrices(){
+  priceKey='';
+  if(priceReconnect){clearTimeout(priceReconnect);priceReconnect=null}
+  const ws=priceWS;priceWS=null;
+  if(ws){try{ws.close()}catch{}}
+}
+function connectPrices(syms,key){
+  if(!authed)return;
+  const streams=syms.map(s=>s.toLowerCase()+'@miniTicker').join('/');
+  let ws;
+  try{ws=new WebSocket(wsBase()+'/stream?streams='+streams)}catch{schedulePrices(syms,key);return}
+  priceWS=ws;
+  ws.onopen=()=>{if(priceWS===ws)priceRetry=0};
+  ws.onmessage=(ev)=>{
+    if(priceWS!==ws)return;
+    try{
+      const m=JSON.parse(ev.data),d=m.data||m,c=+d.c;
+      if(!d.s||!Number.isFinite(c)||prices[d.s]===c)return;
+      prices[d.s]=c;scheduleRender();
+    }catch{}
+  };
+  ws.onerror=()=>{try{ws.close()}catch{}};
+  ws.onclose=()=>{if(priceWS===ws)priceWS=null;schedulePrices(syms,key)};
+}
+function schedulePrices(syms,key){
+  if(!authed||priceReconnect)return;
+  if(heldSymbols().join(',')!==key)return; // refresh() will resubscribe to the new set
+  const ms=Math.min(30000,1000*2**priceRetry++);
+  priceReconnect=setTimeout(()=>{
+    priceReconnect=null;
+    if(!authed||heldSymbols().join(',')!==key)return;
+    connectPrices(syms,key);
+  },ms);
+}
+function syncPrices(){
+  const syms=heldSymbols(),key=syms.join(',');
+  if(!key){stopPrices();return}
+  if(priceWS&&key===priceKey)return;
+  stopPrices();
+  if(priceReconnect)return;
+  priceKey=key;
+  connectPrices(syms,key);
 }
 async function refresh(){
   if(!authed&&booted)return; // the session ended: wait for an explicit sign-in
   try{
     [bots,status]=await Promise.all([api('GET','/bots'),api('GET','/status')]);
     try{universe=await api('GET','/universe')}catch(e){if(e.message==='unauthorized')throw e;universe=null}
-    await loadPrices();
+    syncPrices();
     try{capital=await api('GET','/capital');capErr=''}catch(e){if(e.message==='unauthorized')throw e;capital=null;capErr=e.message}
     for(const id of open){details[id]=await api('GET','/bots/'+id+'/transactions?limit=500')}
     authed=true;booted=true;render();
@@ -149,19 +192,6 @@ function universePanel(){
     <div class="row" style="margin-top:6px"><label style="margin:0">Max assets</label><input id="umax" type="number" min="1" max="500" step="1" value="${u.maxAssets}" style="width:90px"><button data-act="universe-save">Save</button>${s?.error?`<span class="dn" style="font-size:12px">${esc(s.error)}</span>`:''}</div>
   </div>`;
 }
-function scorePanel(){
-  if(status?.mode!=='test')return ''; // live mode has no runtime score knob
-  const sc=status?.score||{},cur=sc.globalMin,reg=sc.regimeMin||{};
-  const regTxt=Object.entries(reg).map(([k,v])=>`${esc(k)} ${fmt(v,2)}`).join(' / ');
-  return `<div class="card"><div class="row" style="justify-content:space-between"><strong>Global score threshold <span class="badge test">TEST</span></strong>
-    <span class="mut">one minimum for every bot and asset · ignored in live mode</span></div>
-    <div class="row" style="margin-top:6px">
-      <label style="margin:0">Min score</label>
-      <input id="gmin" type="number" min="0" max="1" step="0.01" inputmode="decimal" placeholder="regime default" value="${cur==null?'':cur}" style="width:110px">
-      <button data-act="score-save">Save</button>${cur==null?'':'<button data-act="score-clear">Reset</button>'}
-      <span class="mut" style="font-size:12px">${cur==null?`regime table in use${regTxt?` (${regTxt})`:''}`:`overriding the regime table with ${fmt(cur,2)}${regTxt?` (was ${regTxt})`:''}`}</span>
-    </div></div>`;
-}
 function botCard(b){
   const eq=mark(b),pnl=eq-b.initialCapital,pct=pnl/b.initialCapital*100;
   const p=b.position,u=p?(prices[p.symbol]??b.lastPrice??p.entryFill)*p.qty-p.entryFill*p.qty:0;
@@ -213,6 +243,7 @@ function render(){
   const el=$('#app');
   if(!booted){el.innerHTML='<div class="card mut">Loading…</div>';return}
   if(!authed){
+    stopPrices();
     el.innerHTML=`<div id="login" class="card"><h1>Trading bot dashboard</h1><label>Access token</label>
     <input id="tok" type="password" style="width:100%" autofocus><div class="row" style="margin-top:12px"><button class="pri" id="go">Sign in</button><span id="err" class="dn"></span></div></div>`;
     $('#go').onclick=async()=>{const t=$('#tok').value.trim();try{await signIn(t)}catch(e){$('#err').textContent='Invalid token'}};
@@ -237,7 +268,6 @@ function render(){
       </div>${status?.workerError?`<div class="dn" style="margin-top:8px;font-size:12px">Last data error: ${esc(status.workerError)}</div>`:''}
     </div>
     ${universePanel()}
-    ${scorePanel()}
     ${capitalPanel()}
     ${bots.map(botCard).join('')||'<div class="card mut">No bots yet. Create one to start trading.</div>'}
   </main>`;
@@ -256,7 +286,7 @@ document.addEventListener('click',async(e)=>{
   const t=e.target.closest('[data-act]');if(!t)return;e.preventDefault();
   const {act,id,type}=t.dataset,b=bots.find(x=>x.id===id);
   try{
-    if(act==='logout'){await fetch('/api/session',{method:'DELETE',credentials:'same-origin'});authed=false;booted=true;render()}
+    if(act==='logout'){stopPrices();await fetch('/api/session',{method:'DELETE',credentials:'same-origin'});authed=false;booted=true;render()}
     else if(act==='create')modal(`<h3 style="margin-top:0">New bot</h3><label>Name (optional)</label><input id="n" style="width:100%"><label>Trading universe — the dynamic filter selects ${universe?.selected?.length??0} asset(s) right now; the bot follows it automatically (one trade at a time, best signal wins)</label><label>Capital (USDT)${room()}</label><input id="c" type="number" min="1" step="0.01" inputmode="decimal" value="1000" style="width:100%">
       <div class="mut" style="font-size:12px;margin-top:4px">Every entry commits the whole cash balance: the capital allocation is the risk budget, and the 3.5 ATR hard stop defines the worst-case loss.</div>
       <div style="margin-top:14px;border-top:1px solid var(--line);padding-top:10px">
@@ -321,8 +351,6 @@ document.addEventListener('click',async(e)=>{
       ()=>api('POST','/paper/capital',{amount:+dlg.querySelector('#a').value}),'Add capital');
     else if(act==='universe-refresh'){await api('POST','/universe/refresh');refresh()}
     else if(act==='universe-save'){await api('PUT','/universe/config',{maxAssets:+$('#umax').value});refresh()}
-    else if(act==='score-save'){const raw=$('#gmin').value.trim();await api('PUT','/score/config',{minScore:raw===''?null:+raw});refresh()}
-    else if(act==='score-clear'){await api('PUT','/score/config',{minScore:null});refresh()}
     else if(act==='download')download(id);
     else if(act==='toggle'){open.has(id)?open.delete(id):open.add(id);refresh()}
     else if(act==='cancel'){await api('DELETE','/bots/'+id+'/pending/'+type);refresh()}
