@@ -91,7 +91,7 @@ trail: {
   tickSeconds: 1,      // feed interval
   atrSeconds: 3600,    // ATR is 1h; converts its variance to per-tick
   kUp: 0.25,
-  kDown: 0.50,
+  kDown: 0.65,
   gDown: 1.0,
   downCap: 2.0,
   seedBars: 61,        // W + 1 closes kept (pre-entry backfill)
@@ -174,13 +174,13 @@ export function onClosedBar(st: TrailState, bar: ClosedBar): TrailAction {
   (a +3% peak can round-trip toward entry before the 2·ATR band binds) is the deliberate
   price of not being shaken out. Keep `c < entry`; do not "fix" it (§10.2).
 - **Realised loss in a sustained decline is < 2 ATR.** `S` catches the price at
-  `dd ≈ B0 / (1 + kDown·(1+I_down))`: ≈ `1.33 ATR` at `I_down = 0`, ≈ `0.8 ATR` at the cap.
+  `dd ≈ B0 / (1 + kDown·(1+I_down))`: ≈ `1.21 ATR` at `I_down = 0`, ≈ `0.68 ATR` at the cap.
   The 2 ATR level is the first-bars / gap worst case, which is what the cost gate must use.
 - **Chop below entry ratchets the stop.** Every down close below entry raises `S` by
   `kDown·dd·(1+…)`, and `S` never moves back down. A position that oscillates at
-  `entry − 1 ATR` therefore creeps toward `entry − 0.5 ATR` (at `I_down = 0`) and can exit
-  without ever making a new high. This is the intended ratchet, not a bug; the lag cap does
-  not undo it.
+  `entry − 1 ATR` therefore ratchets `S` up (to `entry − 1.35 ATR` at `I_down = 0`,
+  `entry − 0.05 ATR` at the cap) and can exit without ever making a new high. This is the
+  intended ratchet, not a bug; the lag cap does not undo it.
 - **Fill semantics.** Live: the engine sets `exitNow` and `live.sellOut()` sells at market;
   the real fill is booked. Simulated/replay: `level × (1 − slip × stopSlipMult)` for a stop,
   `level × (1 − slip)` for a lag exit, matching the existing simulated stop convention.

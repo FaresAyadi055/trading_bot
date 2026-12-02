@@ -60,7 +60,7 @@ export const P = {
     tickSeconds: 1,
     atrSeconds: 3600,
     kUp: 0.25,
-    kDown: 0.5,
+    kDown: 0.65,
     gDown: 1.0,
     downCap: 2.0,
     /** 1s closes kept, including the current one (W + 1). */

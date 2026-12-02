@@ -44,8 +44,9 @@ test('stop uses the level set on the previous bar, and a gap fills at the open',
   // a bar that only tightens the stop leaves it for the NEXT bar's low to hit
   const ratchet = newTrail(100, 2, flatSeed())
   expect(onClosedBar(ratchet, bar(1_000, 100, 99, { l: 98.5 }))).toEqual({ kind: 'hold' })
-  expect(ratchet.s).toBeCloseTo(97.5, 10)
-  expect(onClosedBar(ratchet, bar(2_000, 99, 97.6, { l: 97.4 }))).toEqual({ kind: 'exit', level: 97.5, why: 'stop' })
+  const tightened = 96 + P.trail.kDown * 1 * (1 + P.trail.gDown * 2) // 1 below entry, I_down capped
+  expect(ratchet.s).toBeCloseTo(tightened, 10)
+  expect(onClosedBar(ratchet, bar(2_000, 99, 97.6, { l: 97.4 }))).toEqual({ kind: 'exit', level: tightened, why: 'stop' })
 })
 
 test('new close high: the lag cap makes a clean uptrend a 2 ATR chandelier', () => {
@@ -68,7 +69,8 @@ test('down-tick tightening only applies below entry, and is monotonic', () => {
 
   // below entry now: S rises by kDown * drawdown * (1 + gDown * min(I_down, cap))
   expect(onClosedBar(st, bar(3_000, 100.2, 99, { l: 98.9 }))).toEqual({ kind: 'hold' })
-  expect(st.s).toBeCloseTo(97.5, 10)
+  const tight = P.trail.kDown * 1 * (1 + P.trail.gDown * 2) // 1 below entry, I_down capped at 2
+  expect(st.s).toBeCloseTo(96 + tight, 10)
   expect(st.s).toBeGreaterThan(97)
 })
 
@@ -128,7 +130,8 @@ test('a sharp drop is caught immediately; a slow bleed is tightened into at a be
   expect(sharp!.i).toBe(0)
   expect(slow!.i).toBeGreaterThan(200)
   expect(slow!.level).toBeGreaterThan(sharp!.level)
-  expect(slow!.why).toBe('stop')
+  // With kDown = 0.65 the ratchet reaches the close before the next low can pierce it.
+  expect(slow!.why).toBe('lag')
 })
 
 test('duplicate or out-of-order bars are ignored', () => {
