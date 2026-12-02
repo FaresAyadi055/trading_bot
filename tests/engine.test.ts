@@ -6,7 +6,8 @@ process.env.ACCESS_TOKEN = 'test-token'
 process.env.TELEGRAM_BOT_TOKEN = 'x'
 process.env.TELEGRAM_CHAT_ID = '1'
 
-const BAR = 4 * 3600_000
+import { BAR_MS } from '../src/time'
+const BAR = BAR_MS
 // closed candles ending ~now so "fresh" notifications fire
 const END = Math.floor(Date.now() / BAR) * BAR - BAR
 function candles(n: number, crashAt: number, seed = 0) {
@@ -15,7 +16,7 @@ function candles(n: number, crashAt: number, seed = 0) {
   const T0 = END - (n - 1) * BAR
   for (let i = 0; i < n; i++) {
     const noise = Math.sin(i * 1.7 + seed) * 0.3
-    // 1.5% drift gives a ~1.7% ATR (realistic for a liquid 4h pair) while keeping the trend clean enough to score.
+    // 1.5% drift gives a ~1.7% ATR (synthetic data) while keeping the trend clean enough to score.
     const drift = i < crashAt ? 0.015 : -0.03
     const o = p
     p = Math.max(1, p * (1 + drift + noise * 0.01))
@@ -85,7 +86,10 @@ test('validation: hand-written parsing, capital and universe config', () => {
   expect(c.capital).toBe(100)
   expect(m.v.parseCreate({ capital: 100, takeProfitPct: 20 }).takeProfitPct).toBe(20)
   expect(m.v.parseCreate({ capital: 100, breakeven: true }).breakeven).toBe(true)
+  expect(m.v.parseCreate({ capital: 100, noCooldown: true }).noCooldown).toBe(true)
+  expect(m.v.parseUpdate({ noCooldown: false }).noCooldown).toBe(false)
   expect(() => m.v.parseCreate({ capital: 100, breakeven: 'yes' })).toThrow()
+  expect(() => m.v.parseCreate({ capital: 100, noCooldown: 'yes' })).toThrow()
   expect(() => m.v.parseCreate({ capital: 100, takeProfitPct: 201 })).toThrow()
   expect(m.v.parseUpdate({ takeProfitPct: null }).takeProfitPct).toBeNull()
   expect(m.v.parseUpdate({ takeProfitPct: 0 }).takeProfitPct).toBe(0)
@@ -172,6 +176,169 @@ test('take-profit: intrabar exit at the net target', () => {
   // disabled threshold
   const off = make(0)
   expect(m.engine.takeProfitPrice(off.bot, off.st.position)).toBeNull()
+})
+
+test('take-profit: the stop is capped at a 1:1 payoff and the cost gate ignores the TP', () => {
+  select(['BTCUSDT'])
+  // BTC, 4% ATR: the normal 3.5 ATR hard stop (14%) is far wider than a 10% TP, so it is capped.
+  const bot = m.bots.createBot({ name: 'tpcap', capital: 100, takeProfitPct: 10 })
+  const pend: any = { kind: 'entry', symbol: 'BTCUSDT', strategy: 'A', queuedBar: 1, atr: 4, stopAtr: 3, slip: 0.0005 }
+  const z = m.engine.sizeEntry(bot, pend, 100)
+  expect(z.ok).toBe(true)
+  if (!z.ok) return
+  const profit = (0.10 / (1 - 0.001)) * 100 // net unit profit at the TP, per unit of price
+  const stress = 100 * 0.0005 * 5
+  expect(z.hard).toBeCloseTo(100 - (profit - stress), 10)
+  expect(z.stop).toBeCloseTo(z.hard, 10) // R / trail reference is capped the same way
+  expect(z.stopDist).toBeCloseTo(profit, 10) // stop + 5x stop slippage == the TP's net profit -> 1:1
+
+  // A 2.5% TP caps the stop at ~2.25%; the cost gate still measures the standard 3.5 ATR stop, so it passes.
+  const tight = m.bots.createBot({ name: 'tp2', capital: 100, takeProfitPct: 2.5 })
+  const small = m.engine.sizeEntry(tight, { ...pend, atr: 4 }, 100)
+  expect(small.ok).toBe(true)
+  if (!small.ok) return
+  expect(small.stopDist).toBeCloseTo(2.5 / 0.999, 10)
+  expect(small.hard).toBeCloseTo(100 - (2.5 / 0.999 - 100 * 0.0005 * 5), 10)
+
+  // Only a TP smaller than the stop-slippage stress itself is unusable (the stop would sit at/above the fill).
+  const tooTight = m.bots.createBot({ name: 'tp0', capital: 100, takeProfitPct: 0.1 })
+  const bad = m.engine.sizeEntry(tooTight, { ...pend, atr: 4 }, 100)
+  expect(bad.ok).toBe(false)
+  if (bad.ok) return
+  expect(bad.why).toContain('too close')
+
+  // Without a TP the standard 3.0/3.5 ATR stops are untouched.
+  const plain = m.bots.createBot({ name: 'tpnone', capital: 100 })
+  const base = m.engine.sizeEntry(plain, { ...pend, atr: 1 }, 100)
+  expect(base.ok).toBe(true)
+  if (!base.ok) return
+  expect(base.stop).toBeCloseTo(97, 10)
+  expect(base.hard).toBeCloseTo(96.5, 10)
+})
+
+test('take-profit: the stop is NOT capped when the standard ATR stop is already tighter', () => {
+  select(['BTCUSDT'])
+  const bot = m.bots.createBot({ name: 'tpwide', capital: 100, takeProfitPct: 20 })
+  const pend: any = { kind: 'entry', symbol: 'BTCUSDT', strategy: 'A', queuedBar: 1, atr: 1, stopAtr: 3, slip: 0.0005 }
+  const z = m.engine.sizeEntry(bot, pend, 100)
+  expect(z.ok).toBe(true)
+  if (!z.ok) return
+  expect(z.stop).toBeCloseTo(97, 10)
+  expect(z.hard).toBeCloseTo(96.5, 10)
+})
+
+test('stop-to-breakeven: with a take-profit the arm is a fraction of the TP distance', () => {
+  const bar = (close: number, high: number, low: number, open = close) => ({
+    symbol: 'BTCUSDT', t: END, open, high, low, close, volume: 1, ema200: 90, atr14: 4,
+    donchian40: 95, donchianLow40: 80, volRatio: 2, persistenceEr: 0.8, relReturn: 0.1, atrPctPctl: 0.5,
+    volumeUsdMedian: 1e9, dataOk: true, signalA: false,
+  })
+  const bot: any = { id: 'tpbe', name: 'tpbe', assets: ['BTCUSDT'], initial_capital: 100, cash: 0, tp_pct: 10, breakeven: true, status: 'active', pending_action: [] }
+  const st = m.engine.newBotState(0)
+  // the same TP-capped stops sizeEntry() produces for a 10% TP / 4% ATR entry at 100
+  const tpRoom = ((0.10 / 0.999) - 0.005) * 100
+  st.position = {
+    symbol: 'BTCUSDT', strategy: 'A', entryTs: END, entryFill: 100, qty: 1, notional: 100,
+    initialStop: 100 - tpRoom, stop: 100 - tpRoom, hardStop: 100 - tpRoom, restingStop: 100 - tpRoom,
+    highestClose: 100, highestHigh: 100, ratcheted: false, barsHeld: 1, riskUsdt: tpRoom + 0.5, maxUnrealizedR: 0, slip: 0.001,
+  }
+  const tp = m.engine.takeProfitPrice(bot, st.position)!
+  const arm = 100 + 0.5 * (tp - 100)
+  const be = m.engine.breakevenPrice(st.position) + 0.15 * 4
+
+  // just below the arm: the BE floor is not applied
+  m.engine.stepBot(bot, st, new Map([['BTCUSDT', bar(100 + 0.5 * (tp - 100) - 1, arm - 1, 99)]]), END, m.types.newFx(), { now: Date.now(), fresh: true })
+  expect(st.position!.stop).toBeLessThan(be)
+
+  // past the arm (but below the TP): both stops floor at net breakeven + 0.15 ATR
+  m.engine.stepBot(bot, st, new Map([['BTCUSDT', bar(arm, arm, 99)]]), END + BAR, m.types.newFx(), { now: Date.now(), fresh: true })
+  expect(st.position!.stop).toBeCloseTo(be, 6)
+  expect(st.position!.restingStop).toBeCloseTo(be, 6)
+
+  // a pullback to the floor exits at breakeven-or-better, not at the old ATR stop
+  const fx = m.types.newFx()
+  m.engine.stepBot(bot, st, new Map([['BTCUSDT', bar(be + 0.1, be + 0.3, be - 1, be + 0.2)]]), END + 2 * BAR, fx, { now: Date.now(), fresh: true })
+  expect(st.position).toBeNull()
+  const sell = fx.tx.find((t: any) => t.action === 'SELL')!
+  expect(sell.exit_reason).toBe('STOP')
+  expect(sell.pnl).toBeGreaterThan(0)
+})
+
+test('time and stagnation exits: stagnation at 24 bars, time stop at 48', () => {
+  const bar = {
+    symbol: 'BTCUSDT', t: END, open: 100, high: 100.2, low: 99.8, close: 100, volume: 1, ema200: 90, atr14: 1,
+    donchian40: 95, donchianLow40: 80, volRatio: 2, persistenceEr: 0.8, relReturn: 0.1, atrPctPctl: 0.5,
+    volumeUsdMedian: 1e9, dataOk: true, signalA: false,
+  }
+  const make = (barsHeld: number, maxR: number) => {
+    const bot: any = { id: 'exits', name: 'exits', assets: ['BTCUSDT'], initial_capital: 100, cash: 0, tp_pct: null, breakeven: false, status: 'active', pending_action: [] }
+    const st = m.engine.newBotState(0)
+    st.position = {
+      symbol: 'BTCUSDT', strategy: 'A', entryTs: END, entryFill: 100, qty: 1, notional: 100,
+      initialStop: 97, stop: 97, hardStop: 96.5, restingStop: 96.5, highestClose: 100, highestHigh: 100,
+      ratcheted: false, barsHeld, riskUsdt: 3.5, maxUnrealizedR: maxR, slip: 0.001,
+    }
+    return { bot, st }
+  }
+  const step = (bot: any, st: any) => m.engine.stepBot(bot, st, new Map([['BTCUSDT', bar]]), END, m.types.newFx(), { now: Date.now(), fresh: true })
+
+  // 23 bars held with <1R: survives the bar that takes it to 24, exits on the next one
+  const slow = make(23, 0.2)
+  step(slow.bot, slow.st)
+  expect(slow.st.position).not.toBeNull()
+  expect(slow.st.position!.barsHeld).toBe(24)
+  const fx = m.types.newFx()
+  m.engine.stepBot(slow.bot, slow.st, new Map([['BTCUSDT', bar]]), END + BAR, fx, { now: Date.now(), fresh: true })
+  expect(slow.st.position).toBeNull()
+  expect(fx.tx.find((t: any) => t.action === 'SELL')!.exit_reason).toBe('STAGNATION')
+
+  // a trade that reached +1R is not stagnant; the 48-bar time cap still closes it
+  const winner = make(24, 1.2)
+  step(winner.bot, winner.st)
+  expect(winner.st.position).not.toBeNull()
+  winner.st.position!.barsHeld = 47
+  step(winner.bot, winner.st)
+  expect(winner.st.position).not.toBeNull()
+  expect(winner.st.position!.barsHeld).toBe(48)
+  const fxt = m.types.newFx()
+  m.engine.stepBot(winner.bot, winner.st, new Map([['BTCUSDT', bar]]), END + BAR, fxt, { now: Date.now(), fresh: true })
+  expect(winner.st.position).toBeNull()
+  expect(fxt.tx.find((t: any) => t.action === 'SELL')!.exit_reason).toBe('TIME')
+})
+
+test('cooldown override: no_cooldown skips the post-exit pause and releases an active one', () => {
+  const makeBar = (low: number) => ({
+    symbol: 'BTCUSDT', t: END, open: 100, high: 100.2, low, close: 100, volume: 1, ema200: 90, atr14: 1,
+    donchian40: 95, donchianLow40: 80, volRatio: 2, persistenceEr: 0.8, relReturn: 0.1, atrPctPctl: 0.5,
+    volumeUsdMedian: 1e9, dataOk: true, signalA: false,
+  })
+  const make = (noCooldown: boolean) => {
+    const bot: any = { id: 'nc', name: 'nc', assets: ['BTCUSDT'], initial_capital: 100, cash: 0, tp_pct: null, breakeven: false, no_cooldown: noCooldown, status: 'active', pending_action: [] }
+    const st = m.engine.newBotState(0)
+    st.position = {
+      symbol: 'BTCUSDT', strategy: 'A', entryTs: END, entryFill: 100, qty: 1, notional: 100,
+      initialStop: 97, stop: 97, hardStop: 96.5, restingStop: 96.5, highestClose: 100, highestHigh: 100,
+      ratcheted: false, barsHeld: 1, riskUsdt: 3.5, maxUnrealizedR: 0, slip: 0.001,
+    }
+    return { bot, st }
+  }
+  // a stop-out sets the normal 12-bar cooldown; the override leaves it at 0
+  for (const noCooldown of [false, true]) {
+    const { bot, st } = make(noCooldown)
+    m.engine.stepBot(bot, st, new Map([['BTCUSDT', makeBar(96)]]), END, m.types.newFx(), { now: Date.now(), fresh: true })
+    expect(st.position).toBeNull()
+    expect(st.cooldown).toBe(noCooldown ? 0 : 12)
+  }
+  // an already-running cooldown is ignored by the scan, so the next signal can enter immediately
+  const bot: any = { id: 'nc2', name: 'nc2', assets: ['XUSDT'], initial_capital: 1000, cash: 1000, no_cooldown: true, status: 'active', pending_action: [] }
+  const st = m.engine.newBotState(1000)
+  st.cooldown = 5
+  const row = {
+    symbol: 'XUSDT', t: END, open: 100, high: 106, low: 99, close: 106, volume: 500, ema200: 90, atr14: 2, donchian40: 102, donchianLow40: 98,
+    volRatio: 3, persistenceEr: 1, relReturn: 0.1, atrPctPctl: 0.5, volumeUsdMedian: 1e9, dataOk: true, signalA: true,
+  }
+  m.engine.stepBot(bot, st, new Map([['XUSDT', row]]), END, m.types.newFx(), { now: Date.now(), fresh: true })
+  expect(st.pending?.strategy).toBe('A')
 })
 
 test('optional stop-to-breakeven: +0.5R floors both stops at net breakeven, then trails up', () => {
@@ -311,7 +478,7 @@ test('lifecycle: after_exit waits for the trade, delete removes every footprint'
     expect((m.db.query(`SELECT COUNT(*) n FROM ${t} WHERE ${t === 'bots' ? 'id' : 'bot_id'}=?`).get(bot.id) as any).n).toBe(0)
 })
 
-test('daily summary: built after the 20:00 bar, resets the day accumulator', async () => {
+test('daily summary: built after the last bar of the UTC day, resets the day accumulator', async () => {
   const { buildDailySummary } = await import('../src/summary')
   const { newBotState } = await import('../src/engine')
   select(['DDDUSDT'])

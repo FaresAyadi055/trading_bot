@@ -28,7 +28,7 @@ const ref = JSON.parse(readFileSync(join(dir, 'ref.json'), 'utf8')) as { trades:
 
 const series = new Map<string, Series>()
 for (const s of SYMS) {
-  const lines = readFileSync(join(dir, `2017_${s}_4h.csv`), 'utf8').trim().split('\n').slice(1)
+  const lines = readFileSync(join(dir, `2017_${s}_1h.csv`), 'utf8').trim().split('\n').slice(1)
   const cs: Candle[] = lines.map((l) => { const [ts, o, h, lo, c, v] = l.split(','); return { t: Date.parse(ts!), o: +o!, h: +h!, l: +lo!, c: +c!, v: +v! } })
   series.set(s, buildSeries(cs))
 }

@@ -65,22 +65,65 @@ async function api(method,path,body){
   }
   return j;
 }
-// Live prices come straight from Binance (never proxied through the Hono server).
-const BASE=()=>status?.binanceBase||'https://api.binance.com';
-async function loadPrices(){
-  const held=[...new Set(bots.filter(b=>b.position).map(b=>b.position.symbol))];
-  if(!held.length)return;
-  try{
-    const r=await fetch(BASE()+'/api/v3/ticker/price?symbols='+encodeURIComponent(JSON.stringify(held)));
-    for(const x of await r.json())prices[x.symbol]=+x.price;
-  }catch{}
+// Live prices stream straight from Binance over a websocket (never proxied through the Hono server),
+// so the dashboard does not poll `ticker/price` every refresh. One combined miniTicker stream for
+// the assets currently held; it re-subscribes when the set of positions changes.
+let priceWS=null,priceKey='',priceRetry=0,priceReconnect=null,renderTimer=null;
+const wsBase=()=>String(status?.binanceWs||'wss://stream.binance.com:9443').replace(/^http/,'ws').replace(/\/+$/,'');
+const heldSymbols=()=>[...new Set(bots.filter(b=>b.position).map(b=>b.position.symbol))].sort();
+function scheduleRender(){
+  if(renderTimer)return;
+  renderTimer=setTimeout(()=>{renderTimer=null;if(authed)render()},250);
+}
+function stopPrices(){
+  priceKey='';
+  if(priceReconnect){clearTimeout(priceReconnect);priceReconnect=null}
+  const ws=priceWS;priceWS=null;
+  if(ws){try{ws.close()}catch{}}
+}
+function connectPrices(syms,key){
+  if(!authed)return;
+  const streams=syms.map(s=>s.toLowerCase()+'@miniTicker').join('/');
+  let ws;
+  try{ws=new WebSocket(wsBase()+'/stream?streams='+streams)}catch{schedulePrices(syms,key);return}
+  priceWS=ws;
+  ws.onopen=()=>{if(priceWS===ws)priceRetry=0};
+  ws.onmessage=(ev)=>{
+    if(priceWS!==ws)return;
+    try{
+      const m=JSON.parse(ev.data),d=m.data||m,c=+d.c;
+      if(!d.s||!Number.isFinite(c)||prices[d.s]===c)return;
+      prices[d.s]=c;scheduleRender();
+    }catch{}
+  };
+  ws.onerror=()=>{try{ws.close()}catch{}};
+  ws.onclose=()=>{if(priceWS===ws)priceWS=null;schedulePrices(syms,key)};
+}
+function schedulePrices(syms,key){
+  if(!authed||priceReconnect)return;
+  if(heldSymbols().join(',')!==key)return; // refresh() will resubscribe to the new set
+  const ms=Math.min(30000,1000*2**priceRetry++);
+  priceReconnect=setTimeout(()=>{
+    priceReconnect=null;
+    if(!authed||heldSymbols().join(',')!==key)return;
+    connectPrices(syms,key);
+  },ms);
+}
+function syncPrices(){
+  const syms=heldSymbols(),key=syms.join(',');
+  if(!key){stopPrices();return}
+  if(priceWS&&key===priceKey)return;
+  stopPrices();
+  if(priceReconnect)return;
+  priceKey=key;
+  connectPrices(syms,key);
 }
 async function refresh(){
   if(!authed&&booted)return; // the session ended: wait for an explicit sign-in
   try{
     [bots,status]=await Promise.all([api('GET','/bots'),api('GET','/status')]);
     try{universe=await api('GET','/universe')}catch(e){if(e.message==='unauthorized')throw e;universe=null}
-    await loadPrices();
+    syncPrices();
     try{capital=await api('GET','/capital');capErr=''}catch(e){if(e.message==='unauthorized')throw e;capital=null;capErr=e.message}
     for(const id of open){details[id]=await api('GET','/bots/'+id+'/transactions?limit=500')}
     authed=true;booted=true;render();
@@ -168,8 +211,8 @@ function botCard(b){
     </div>
     <div class="k" style="margin-top:12px">Equity curve (USDT, per closed trade, last point marked live)</div>${spark(s.curve)}
     <div class="k" style="margin:10px 0 4px">Regime &amp; account protections</div>
-    <div class="scroll"><table><tr><th>Regime</th><th>Min score</th><th>Cooldown</th><th>Paused</th><th>Loss streak</th><th>7d R</th><th>Drawdown</th><th>Frozen</th><th>Signals A</th><th>Blocked</th></tr>
-    <tr><td>${b.account.regime}</td><td>${fmt(b.account.minScore)}</td><td>${b.account.cooldownLeft}</td><td>${b.account.paused?'yes':'no'}</td><td>${b.account.consecutiveLosses}</td><td>${fmt(b.account.weekR)}</td><td>${fmt(b.account.drawdownPct*100,1)}%</td><td>${b.account.frozen.A?'Donchian':'–'}</td><td>${b.counters.executedA||0} trades</td><td>${Object.entries(b.counters).filter(([k])=>k.startsWith('blocked_')).reduce((a,[,v])=>a+v,0)}</td></tr></table></div>
+    <div class="scroll"><table><tr><th>Regime</th><th>Min score</th><th>Cooldown</th><th>Paused</th><th>Loss streak</th><th>Rolling R</th><th>Drawdown</th><th>Frozen</th><th>Signals A</th><th>Blocked</th></tr>
+    <tr><td>${b.account.regime}</td><td>${fmt(b.account.minScore)}</td><td>${b.noCooldown?'off':b.account.cooldownLeft}</td><td>${b.account.paused?'yes':'no'}</td><td>${b.account.consecutiveLosses}</td><td>${fmt(b.account.weekR)}</td><td>${fmt(b.account.drawdownPct*100,1)}%</td><td>${b.account.frozen.A?'Donchian':'–'}</td><td>${b.counters.executedA||0} trades</td><td>${Object.entries(b.counters).filter(([k])=>k.startsWith('blocked_')).reduce((a,[,v])=>a+v,0)}</td></tr></table></div>
     <div class="k" style="margin-top:6px">Data pulled for this bot: ${b.tracking.pulled.length?esc(b.tracking.pulled.slice(0,12).join(', '))+(b.tracking.pulled.length>12?'…':''):'–'}${b.tracking.paused.length?` · paused while in a trade: ${b.tracking.paused.length}`:''}</div>
     <div class="k" style="margin:10px 0 4px">Transaction log</div>
     <div class="scroll"><table><tr><th>Time</th><th>Asset</th><th>Side</th><th>Strat</th><th>Price</th><th>Qty</th><th>P/L USDT</th><th>P/L %</th><th>R</th><th>Exit</th><th>Cash</th></tr>
@@ -178,7 +221,7 @@ function botCard(b){
   return `<div class="card" data-id="${b.id}">
     <div class="row" style="justify-content:space-between">
       <div class="row"><strong>${esc(b.name)}</strong><span class="mut">#${b.id}</span>
-        <span class="badge ${b.status==='active'?'on':'off'}">${b.status}</span><span class="badge">${b.mode}</span>${b.takeProfitPct?`<span class="badge wait" title="auto-exit at +${fmt(b.takeProfitPct,1)}% of entry capital">TP +${fmt(b.takeProfitPct,1)}%</span>`:''}${b.breakeven?'<span class="badge wait" title="stop floored at net breakeven after +0.5R, then trails up">BE</span>':''}
+        <span class="badge ${b.status==='active'?'on':'off'}">${b.status}</span><span class="badge">${b.mode}</span>${b.takeProfitPct?`<span class="badge wait" title="auto-exit at +${fmt(b.takeProfitPct,1)}% of entry capital">TP +${fmt(b.takeProfitPct,1)}%</span>`:''}${b.breakeven?'<span class="badge wait" title="stop floored at net breakeven after +0.5R (or 50% of the TP), then trails up">BE</span>':''}${b.noCooldown?'<span class="badge" title="post-exit cooldown disabled">no CD</span>':''}
         ${b.assets.slice(0,8).map(a=>`<span class="badge ${b.tracking.paused.includes(a)?'wait':''}" title="${b.tracking.paused.includes(a)?'not pulled while the bot is in a trade':''}">${a.replace('USDT','')}</span>`).join('')}${b.assets.length>8?`<span class="badge">+${b.assets.length-8}</span>`:''} ${pend}</div>
       <div class="row">
         ${b.status==='active'?`<button data-act="deactivate" data-id="${b.id}">Deactivate…</button>`:`<button class="pri" data-act="activate" data-id="${b.id}">Activate</button>`}
@@ -200,6 +243,7 @@ function render(){
   const el=$('#app');
   if(!booted){el.innerHTML='<div class="card mut">Loading…</div>';return}
   if(!authed){
+    stopPrices();
     el.innerHTML=`<div id="login" class="card"><h1>Trading bot dashboard</h1><label>Access token</label>
     <input id="tok" type="password" style="width:100%" autofocus><div class="row" style="margin-top:12px"><button class="pri" id="go">Sign in</button><span id="err" class="dn"></span></div></div>`;
     $('#go').onclick=async()=>{const t=$('#tok').value.trim();try{await signIn(t)}catch(e){$('#err').textContent='Invalid token'}};
@@ -217,7 +261,7 @@ function render(){
         <div><div class="k">Bots (active)</div><div class="v">${bots.length} (${bots.filter(b=>b.status==='active').length})</div></div>
         <div><div class="k">Total equity</div><div class="v">${fmt(tot)}</div></div>
         <div><div class="k">Total P/L</div><div class="v ${cls(tot-cap)}">${sgn(tot-cap)}</div></div>
-        <div><div class="k">Next 4h candle</div><div class="v" style="font-size:14px">${status?new Date(status.nextBarAt).toLocaleTimeString():'–'}</div></div>
+        <div><div class="k">Next 1h candle</div><div class="v" style="font-size:14px">${status?new Date(status.nextBarAt).toLocaleTimeString():'–'}</div></div>
         <div><div class="k">Last data cycle</div><div class="v" style="font-size:14px">${timeAgo(status?.workerLastCycle)}</div></div>
         <div><div class="k">Telegram</div><div class="v" style="font-size:14px">${status?.telegram?'on':'off'}</div></div>
         <div><div class="k">Assets pulled / tracked</div><div class="v" style="font-size:14px" title="pulled: ${esc((status?.symbolsPulled||[]).join(', '))}">${status?.symbolsPulled?.length??0} / ${status?.symbolsTracked?.length??0}</div></div>
@@ -242,11 +286,12 @@ document.addEventListener('click',async(e)=>{
   const t=e.target.closest('[data-act]');if(!t)return;e.preventDefault();
   const {act,id,type}=t.dataset,b=bots.find(x=>x.id===id);
   try{
-    if(act==='logout'){await fetch('/api/session',{method:'DELETE',credentials:'same-origin'});authed=false;booted=true;render()}
+    if(act==='logout'){stopPrices();await fetch('/api/session',{method:'DELETE',credentials:'same-origin'});authed=false;booted=true;render()}
     else if(act==='create')modal(`<h3 style="margin-top:0">New bot</h3><label>Name (optional)</label><input id="n" style="width:100%"><label>Trading universe — the dynamic filter selects ${universe?.selected?.length??0} asset(s) right now; the bot follows it automatically (one trade at a time, best signal wins)</label><label>Capital (USDT)${room()}</label><input id="c" type="number" min="1" step="0.01" inputmode="decimal" value="1000" style="width:100%">
       <div class="mut" style="font-size:12px;margin-top:4px">Every entry commits the whole cash balance: the capital allocation is the risk budget, and the 3.5 ATR hard stop defines the worst-case loss.</div>
       <div style="margin-top:14px;border-top:1px solid var(--line);padding-top:10px">
-        <label style="display:flex;align-items:flex-start;gap:8px;cursor:pointer"><input id="be" type="checkbox" style="width:auto;margin-top:3px"><span><strong>Stop-to-breakeven</strong><br><span class="mut" style="font-size:12px">After +0.5R of unrealized profit, move both stops to net breakeven (+0.15 ATR) and let them trail up from there. Applies to an open trade too.</span></span></label>
+        <label style="display:flex;align-items:flex-start;gap:8px;cursor:pointer"><input id="be" type="checkbox" style="width:auto;margin-top:3px"><span><strong>Stop-to-breakeven</strong><br><span class="mut" style="font-size:12px">After +0.5R of unrealized profit (or 50% of the way to the take-profit when one is set), move both stops to net breakeven (+0.15 ATR) and let them trail up from there. Applies to an open trade too.</span></span></label>
+        <label style="display:flex;align-items:flex-start;gap:8px;cursor:pointer;margin-top:10px"><input id="nc" type="checkbox" style="width:auto;margin-top:3px"><span><strong>Disable cooldown</strong><br><span class="mut" style="font-size:12px">Skip the 6–48 bar pause after an exit, so the bot can re-enter on the next signal. Account-level protections (drawdown pause, rolling-loss cap) still apply.</span></span></label>
       </div>
       <div id="tpwrap" style="margin-top:14px;border-top:1px solid var(--line);padding-top:10px">
         <div class="row" style="justify-content:space-between;align-items:baseline">
@@ -254,10 +299,10 @@ document.addEventListener('click',async(e)=>{
           <div style="text-align:right"><div class="k">Take-profit PnL</div><div class="v up" id="tppnl">–</div></div>
         </div>
         <label style="margin-top:8px">Take-profit threshold — <span id="tpval">off</span></label>
-        <input id="tp" type="range" min="0" max="200" step="1" value="0" style="width:100%">
+        <input id="tp" type="range" min="0" max="200" step="0.5" value="0" style="width:100%">
         <div class="mut" style="font-size:12px">Auto-exits when the position reaches this PnL. 0 = disabled. Base: current capital.</div>
       </div>`,
-      ()=>api('POST','/bots',{name:dlg.querySelector('#n').value||undefined,capital:+dlg.querySelector('#c').value,takeProfitPct:+dlg.querySelector('#tp').value,breakeven:dlg.querySelector('#be').checked}),'Create',
+      ()=>api('POST','/bots',{name:dlg.querySelector('#n').value||undefined,capital:+dlg.querySelector('#c').value,takeProfitPct:+dlg.querySelector('#tp').value,breakeven:dlg.querySelector('#be').checked,noCooldown:dlg.querySelector('#nc').checked}),'Create',
       ()=>{
         const tp=dlg.querySelector('#tp'),cap=dlg.querySelector('#c');
         const sync=()=>{
@@ -273,7 +318,8 @@ document.addEventListener('click',async(e)=>{
       ()=>api('POST','/bots/'+id+'/deactivate',{when:dlg.querySelector('#w').value}),'Deactivate');
     else if(act==='edit')modal(`<h3 style="margin-top:0">Edit ${esc(b.name)}</h3><label>Name</label><input id="n" value="${esc(b.name)}" style="width:100%"><label>Capital base (USDT) — applied when flat; an increase must fit the unallocated capital${room()}</label><input id="c" type="number" min="1" step="0.01" inputmode="decimal" value="${b.initialCapital}" style="width:100%">
       <div style="margin-top:14px;border-top:1px solid var(--line);padding-top:10px">
-        <label style="display:flex;align-items:flex-start;gap:8px;cursor:pointer"><input id="be" type="checkbox" style="width:auto;margin-top:3px" ${b.breakeven?'checked':''}><span><strong>Stop-to-breakeven</strong><br><span class="mut" style="font-size:12px">After +0.5R of unrealized profit, move both stops to net breakeven (+0.15 ATR) and let them trail up from there. Applies to an open trade too.</span></span></label>
+        <label style="display:flex;align-items:flex-start;gap:8px;cursor:pointer"><input id="be" type="checkbox" style="width:auto;margin-top:3px" ${b.breakeven?'checked':''}><span><strong>Stop-to-breakeven</strong><br><span class="mut" style="font-size:12px">After +0.5R of unrealized profit (or 50% of the way to the take-profit when one is set), move both stops to net breakeven (+0.15 ATR) and let them trail up from there. Applies to an open trade too.</span></span></label>
+        <label style="display:flex;align-items:flex-start;gap:8px;cursor:pointer;margin-top:10px"><input id="nc" type="checkbox" style="width:auto;margin-top:3px" ${b.noCooldown?'checked':''}><span><strong>Disable cooldown</strong><br><span class="mut" style="font-size:12px">Skip the 6–48 bar pause after an exit, so the bot can re-enter on the next signal. Account-level protections (drawdown pause, rolling-loss cap) still apply.</span></span></label>
       </div>
       <div style="margin-top:14px;border-top:1px solid var(--line);padding-top:10px">
         <div class="row" style="justify-content:space-between;align-items:baseline">
@@ -281,10 +327,10 @@ document.addEventListener('click',async(e)=>{
           <div style="text-align:right"><div class="k">Take-profit PnL</div><div class="v up" id="tppnl">–</div></div>
         </div>
         <label style="margin-top:8px">Take-profit threshold — <span id="tpval">off</span></label>
-        <input id="tp" type="range" min="0" max="200" step="1" value="${Math.round(b.takeProfitPct||0)}" style="width:100%">
+        <input id="tp" type="range" min="0" max="200" step="0.5" value="${Math.round((b.takeProfitPct||0)*2)/2}" style="width:100%">
         <div class="mut" style="font-size:12px">Auto-exits when the position reaches this PnL (applies to an open trade too). 0 = disabled. Base: <span id="tpbase">current cash</span>.</div>
       </div>`,
-      ()=>{const body={name:dlg.querySelector('#n').value};const c=+dlg.querySelector('#c').value;if(c!==b.initialCapital)body.capital=c;body.breakeven=dlg.querySelector('#be').checked;body.takeProfitPct=+dlg.querySelector('#tp').value;return api('PATCH','/bots/'+id,body)},'Save',
+      ()=>{const body={name:dlg.querySelector('#n').value};const c=+dlg.querySelector('#c').value;if(c!==b.initialCapital)body.capital=c;body.breakeven=dlg.querySelector('#be').checked;body.noCooldown=dlg.querySelector('#nc').checked;body.takeProfitPct=+dlg.querySelector('#tp').value;return api('PATCH','/bots/'+id,body)},'Save',
       ()=>{
         const tp=dlg.querySelector('#tp'),cap=dlg.querySelector('#c');
         if(!tp)return;

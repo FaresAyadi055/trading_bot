@@ -1,4 +1,4 @@
-"""Synthetic 4h OHLCV with regimes, volatility compression/expansion and volume bursts (deterministic)."""
+"""Synthetic 1h OHLCV with regimes, volatility compression/expansion and volume bursts (deterministic)."""
 import sys
 from pathlib import Path
 import numpy as np, pandas as pd
@@ -6,7 +6,7 @@ import numpy as np, pandas as pd
 def gen(seed: int, n: int, drift_bias: float, gap_at=None):
     rng = np.random.default_rng(seed)
     t0 = pd.Timestamp("2020-01-01", tz="UTC")
-    ts = [t0 + pd.Timedelta(hours=4 * i) for i in range(n)]
+    ts = [t0 + pd.Timedelta(hours=i) for i in range(n)]
     regime = np.zeros(n)
     i = 0
     while i < n:
@@ -32,4 +32,4 @@ if __name__ == "__main__":
     out = Path(sys.argv[1]); out.mkdir(parents=True, exist_ok=True)
     n = int(sys.argv[2]) if len(sys.argv) > 2 else 6000
     for j, (sym, bias, gap) in enumerate([("BTCUSDT", 0.0004, None), ("ETHUSDT", 0.0003, None), ("BNBUSDT", 0.0002, 2500), ("SOLUSDT", 0.0006, None), ("ADAUSDT", 0.0001, None)]):
-        gen(int(__import__("os").environ.get("SEED", "100")) + j, n, bias, gap).to_csv(out / f"2017_{sym}_4h.csv", index=False)
+        gen(int(__import__("os").environ.get("SEED", "100")) + j, n, bias, gap).to_csv(out / f"2017_{sym}_1h.csv", index=False)

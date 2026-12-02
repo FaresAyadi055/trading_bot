@@ -1,0 +1,8 @@
+{
+  "note": "1s replays for the dynamic trail. `fill` is the real bot fill, `atr` the 1h ATR14 frozen at entry, `slip` the tier used by the simulated exit. Data files are `<sym>-1s.json` in TRAIL_DATA_DIR (default /tmp/opencode/tickstudy).",
+  "cases": [
+    { "label": "ZEC", "sym": "ZECUSDT", "entry": 1796079600000, "fill": 824.39357, "atr": 20.83587483, "slip": 0.001 },
+    { "label": "SKY", "sym": "SKYUSDT", "entry": 1796126400000, "fill": 0.05634257, "atr": 0.00135324, "slip": 0.002 },
+    { "label": "TRUMP", "sym": "TRUMPUSDT", "entry": 1796137200000, "fill": 0.8687357, "atr": 0.02553162, "slip": 0.002 }
+  ]
+}

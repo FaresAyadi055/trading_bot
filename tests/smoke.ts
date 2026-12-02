@@ -1,6 +1,7 @@
 // Manual end-to-end smoke test: mock Binance + real app + worker. Run: bun tests/smoke.ts
 export {}
-const BAR = 4 * 3600_000
+import { BAR_MS } from '../src/time'
+const BAR = BAR_MS
 const now = Date.now()
 const lastOpen = Math.floor(now / BAR) * BAR - BAR
 const N = 400

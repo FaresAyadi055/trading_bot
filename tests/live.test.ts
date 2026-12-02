@@ -6,7 +6,8 @@ process.env.ACCESS_TOKEN = 'test-token'
 process.env.TELEGRAM_BOT_TOKEN = 'x'
 process.env.TELEGRAM_CHAT_ID = '1'
 
-const BAR = 4 * 3600_000
+import { BAR_MS } from '../src/time'
+const BAR = BAR_MS
 let m: any
 let ex: any
 beforeAll(async () => {
@@ -374,7 +375,7 @@ function series(n: number, crashAt: number) {
   const T0 = END - (n - 1) * BAR
   for (let i = 0; i < n; i++) {
     const noise = Math.sin(i * 1.7) * 0.3
-    // 1.5% drift gives a ~1.7% ATR (realistic for a liquid 4h pair) while keeping the trend clean enough to score.
+    // 1.5% drift gives a ~1.7% ATR (synthetic data) while keeping the trend clean enough to score.
     const o = p
     p = Math.max(1, p * (1 + (i < crashAt ? 0.015 : -0.03) + noise * 0.01))
     out.push({ t: T0 + i * BAR, o, h: Math.max(o, p) * 1.003, l: Math.min(o, p) * 0.997, c: p, v: i % 5 === 0 ? 3_000_000 : 1_000_000 })

@@ -3,18 +3,14 @@
 //      no `Monitoring` or `bStocks` product tag; `Seed` listings are allowed)
 //   2. liquidity: 24h quote volume >= P.universe.volume24hMinUsd AND median daily dollar volume >=
 //      P.universe.medianDailyMinUsd over the last 30 complete days
-//   3. at least P.universe.historyBars contiguous 4h bars
+//   3. at least P.universe.historyBars contiguous bars (1h)
 // Survivors are ranked by 24h quote volume and capped at `maxAssets`.
 // No DB / env access, so the worker can import it.
 import { P } from './params'
-import { BAR_MS } from './time'
+import { BARS_PER_DAY, BAR_MS, DAY_MS, HOUR_MS } from './time'
 import type { Candle } from './types'
 
-const DAY_MS = 86_400_000
-const HOUR_MS = 3_600_000
 const EPS = 1e-9
-/** A UTC day is 6 closed 4h bars. */
-const BARS_PER_DAY = 6
 
 export interface UniverseCandidate {
   symbol: string
@@ -63,8 +59,8 @@ export const liquidityOk = (c: Pick<UniverseCandidate, 'quoteVolume24h' | 'media
 
 /**
  * Median daily dollar volume over `days` non-overlapping 24h windows, anchored at the newest closed bar (or at
- * `end`, its open time): [end-5..end], [end-11..end-6], ... so every window is a complete day and no partial bar
- * is ever counted. Pinning `end` makes a scan that spans a 4h boundary use the same anchor for every symbol.
+ * `end`, its open time): [end-(N-1)..end], [end-(2N-1)..end-N], ... (N = BARS_PER_DAY) so every window is a full 24h and no partial bar
+ * is ever counted. Pinning `end` makes a scan that spans a bar boundary use the same anchor for every symbol.
  * Returns NaN when fewer than `days` complete windows are available or `end` is not present.
  */
 export function medianDailyVolume(candles: Candle[], days = P.universe.medianDailyDays, end?: number): number {
@@ -92,13 +88,15 @@ export function medianDailyVolume(candles: Candle[], days = P.universe.medianDai
 /**
  * Sum of `v*c` over the 24 closed 1h bars ending at `end` (inclusive). Returns NaN when that exact hour is not
  * present: the 24h volume must cover the same window for every symbol, so a shorter tail is never accepted.
+ * The window is a fixed 24 hours, so `h1` must be 1h candles (the bot's own timeframe is 1h).
  */
 export function quoteVolume24h(h1: Candle[], end: number): number {
+  const n = DAY_MS / HOUR_MS
   let i = h1.length - 1
   while (i >= 0 && h1[i]!.t > end) i--
-  if (i < 23 || h1[i]!.t !== end) return NaN
+  if (i < n - 1 || h1[i]!.t !== end) return NaN
   let sum = 0
-  for (let k = i - 23; k <= i; k++) sum += h1[k]!.v * h1[k]!.c
+  for (let k = i - (n - 1); k <= i; k++) sum += h1[k]!.v * h1[k]!.c
   return sum
 }
 
@@ -167,13 +165,16 @@ export interface EligibilityRow {
   tags?: readonly string[]
 }
 
+const BLOCKED_TAGS = /^(monitoring|bstocks)$/i
+
 /** Eligibility heuristic for exchangeInfo rows (layer 1). */
 export function eligibleSymbol(s: EligibilityRow): boolean {
   if (s.quoteAsset !== 'USDT' || s.status !== 'TRADING' || s.isSpotTradingAllowed === false) return false
   // `Monitoring` marks an asset under review (delisting risk) and `bStocks` the tokenized-equity products, which
   // trade on an equity calendar and gap outside crypto hours. `Seed` (new listings) is deliberately allowed.
   // The spot exchangeInfo payload does not expose tags, so the worker attaches the public product tags when available.
-  if (s.tags?.some((t) => /^(monitoring|bstocks)$/i.test(t))) return false
+  // The rule is identical in paper and live mode: there is no test-only eligibility override.
+  if (s.tags?.some((t) => BLOCKED_TAGS.test(t))) return false
   const base = s.symbol.slice(0, -4)
   // Stablecoins / fiat pegs. Their tiny ATR makes a 0.02% move look like a
   // multi-ATR breakout, so they must never reach the Donchian scan.

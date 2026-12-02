@@ -4,7 +4,7 @@ import { P } from '../src/params'
 import { BAR_MS } from '../src/time'
 import type { Candle } from '../src/types'
 
-/** A smooth series; `gapAt` inserts one missing bar before that index (all later bars shift by one 4h slot). */
+/** A smooth series; `gapAt` inserts one missing bar before that index (all later bars shift by one bar slot). */
 const candles = (n: number, gapAt?: number): Candle[] =>
   Array.from({ length: n }, (_, i) => {
     const px = 100 + i * 0.1

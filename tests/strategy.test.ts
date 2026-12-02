@@ -1,5 +1,5 @@
 import { test, expect } from 'bun:test'
-import { costMetrics, evaluateSymbol } from '../src/strategy'
+import { costMetrics, effectiveMinScore, evaluateSymbol } from '../src/strategy'
 import type { Row } from '../src/features'
 
 const row = (over: Partial<Row> = {}): Row => ({
@@ -46,8 +46,26 @@ test('cost gate: the Donchian band does not change the stop distance (whole-cash
   expect(evaluateSymbol(low, 0.9, 0.4, { A: false }).pick).toBeNull()
 })
 
+test('cost gate: independent of any take-profit (it always measures the 3.5 ATR stop)', () => {
+  // BTC, 4% ATR: the standard 3.5 ATR hard stop is 14% of price (+ 0.25% slip stress), so the gate passes.
+  const r = row({ atr14: 4 })
+  expect(costMetrics(r).stopDistFrac).toBeCloseTo(0.1425, 10)
+  expect(costMetrics(r).costInR).toBeCloseTo(0.005 / 0.1425, 10)
+  expect(costMetrics(r).costInR).toBeLessThan(0.15)
+  // The gate has no TP input: a bot's take-profit can cap the stop at entry, but it cannot tighten or
+  // loosen the gate — a tight TP therefore still enters (the realized R multiple shrinks instead).
+  expect(evaluateSymbol(r, 0.9, 0.4, { A: false }).pick).not.toBeNull()
+})
+
 test('cost gate: a zero/negative price fails closed', () => {
   const m = costMetrics({ symbol: 'BTCUSDT', close: 0, atr14: 1, volumeUsdMedian: 1e9 })
   expect(m.costInR).toBe(Infinity)
   expect(m.targetCostMultiple).toBe(0)
+})
+
+test('minimum score: the regime table applies', () => {
+  const BEAR = 0, NEUTRAL = 1, BULL = 2
+  expect(effectiveMinScore(BEAR, 5)).toBeCloseTo(0.8, 10)
+  expect(effectiveMinScore(NEUTRAL, 5)).toBeCloseTo(0.6, 10)
+  expect(effectiveMinScore(BULL, 5)).toBeCloseTo(0.45, 10)
 })

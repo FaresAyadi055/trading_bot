@@ -1,6 +1,6 @@
 # Lightweight Binance spot trading bot (live version)
 
-Trades a single **Donchian-40 / EMA200** breakout strategy ([`bot/BOT_SPEC.md`](bot/BOT_SPEC.md)) on 4-hour Binance
+Trades a single **Donchian-40 / EMA200** breakout strategy ([`bot/BOT_SPEC.md`](bot/BOT_SPEC.md)) on 1-hour Binance
 spot candles with **real orders and a resting stop-loss on the exchange**. REST only (no websocket), state /
 persistence / transaction logs in `bun:sqlite`, Hono API + a client-side rendered dashboard. Designed to run on a
 Raspberry Pi Zero 2W (about 35 MB RSS).
@@ -35,7 +35,7 @@ bun run smoke               # end-to-end: app + worker against a mock Binance an
 
 ## Live version: what is different
 - **Spot API key.** Create the key with *Reading* + *Spot trading*, **no withdrawals**, and whitelist the server IP.
-- **Real fills are booked.** The engine only *decides*; `src/live.ts` places the order right after each 4h bar closes
+- **Real fills are booked.** The engine only *decides*; `src/live.ts` places the order right after each 1h bar closes
   and books the actual fill (price, quantity, fee, exchange order id → `transactions.order_ref`). Nothing is simulated
   on the live path.
 - **The stop-loss rests on Binance.** Right after a BUY the bot places a `STOP_LOSS` sell order (falling back to
@@ -48,7 +48,7 @@ bun run smoke               # end-to-end: app + worker against a mock Binance an
   (**409 `over_allocation` / `capital_shortfall`**) when it does not fit; the check runs on a fresh balance and the
   insert is synchronous, so two concurrent requests cannot both claim the same USDT. If the balance cannot be read the
   request fails closed (503). Before every buy the real balances are compared with the books again.
-- **No playback after an interruption.** There is no periodic connectivity probe. If 4h bars close while the process
+- **No playback after an interruption.** There is no periodic connectivity probe. If 1h bars close while the process
   was down or offline, `skipStaleBars` drops them: those bars are **skipped, never replayed**, and time-based state
   (bars held, cooldown) still advances. Telegram messages are sent only when a real Binance request fails (candles,
   universe scan, balances, prices) or an order is rejected — never for connectivity or heartbeats.
@@ -59,16 +59,17 @@ bun run smoke               # end-to-end: app + worker against a mock Binance an
   resolved before retrying.
 
 ## Strategy and dynamic universe
-- **One strategy: Donchian-40 / EMA200, 4h long-only.** Entry on a 40-bar breakout above the prior 40 highs, close
+- **One strategy: Donchian-40 / EMA200, 1h long-only.** Entry on a 40-bar breakout above the prior 40 highs, close
   above EMA200 (`min_periods=400`), volume between 1.5× and 5× its 20-bar average, and no entry more than 2 ATR above
-  the channel. Initial stop 3 ATR, hard stop 3.5 ATR (resting), trail 3 ATR, stagnation exit at bar 36 if the trade
-  never reached +1R, time stop at 180 bars. Every entry commits the bot's whole cash allocation (the allocation is the
+  the channel. Initial stop 3 ATR, hard stop 3.5 ATR (resting), trail 3 ATR, stagnation exit at bar 24 if the trade
+  never reached +1R, time stop at 48 bars. Every entry commits the bot's whole cash allocation (the allocation is the
   risk budget); the worst-case stop distance (hard stop + 5× stop slippage) defines the loss the position can take.
 - **No manual asset selection.** A dynamic universe filter (`src/universe.ts`) is rebuilt twice a day, at **00:00 and
   11:45 UTC**, using three layers: (1) eligibility from `exchangeInfo` plus Binance's public product metadata (TRADING,
   USDT quote, spot, no `Monitoring`- or `bStocks`-tagged, stable, leveraged or wrapped assets; `Seed` listings are
-  allowed), (2) 24h quote volume ≥ $2M over closed 1h bars **and** a 30-day median daily dollar volume ≥ $1.5M,
-  (3) at least 450 contiguous 4h bars. Survivors are ranked by 24h volume and
+  allowed — the same rule in paper and live mode),
+  (2) 24h quote volume ≥ $2M over closed 1h bars **and** a 30-day median daily dollar volume ≥ $1.5M,
+  (3) at least 450 contiguous 1h bars. Survivors are ranked by 24h volume and
   capped at the configured maximum (default 60). The maximum number of assets is stored in the database and editable from the
   API/dashboard.
 - **Bot instances** follow the global universe. They have their own USDT portfolio (a slice of the account, see the
@@ -78,8 +79,8 @@ bun run smoke               # end-to-end: app + worker against a mock Binance an
 - **REST budget.** The worker is the only process that fetches candles / universe data (the paper exchange also reads
   the public ticker). It spaces requests, keeps a conservative
   weight limiter (≤1200/min vs Binance's 6000), honours 429/418 `Retry-After`, uses one `exchangeInfo` /
-  `ticker/24hr` call for the whole market, and requests only 452 4h klines (plus 26 1h klines for the exact 24h
-  volume) per candidate that already passed the $1M/24h ticker pre-filter.
+  `ticker/24hr` call for the whole market, and requests a single 722-bar 1h kline call per candidate (450 bars of history plus the 30 complete days of the median;
+  the same candles give the exact 24h volume) for candidates that already passed the $1M/24h ticker pre-filter.
 - **Data is pulled only when needed.** An asset is fetched only if at least one *active* bot follows it. While a bot is
   in a trade it needs only the asset it is trading. Stored candles of assets nobody references are purged.
 - **State always lives in SQLite**: positions, pending orders, regime, cooldown, drawdown pause, degradation, rolling R,
@@ -88,7 +89,7 @@ bun run smoke               # end-to-end: app + worker against a mock Binance an
 - **Telegram notifications** (set `TELEGRAM_BOT_TOKEN` / `TELEGRAM_CHAT_ID`), each naming the bot and the strategy:
   entry signal queued, **BUY**, exit signal queued, **SELL** (P/L, R, reason), stop placed/tightened, bot lifecycle,
   failed orders with the Binance API error reason, failed functional API requests (candles, universe, balances,
-  prices), blocked signals (at most once per 24h per symbol/reason), and a daily summary every 6th candle (including
+  prices), blocked signals (at most once per 24h per symbol/reason), and a daily summary every 24th candle (including
   the universe filter funnel; the full asset list is on the dashboard). Messages are queued in SQLite (outbox) and
   retried.
 
@@ -110,15 +111,26 @@ capital but switch to whole-cash entries.
 equity readout above it is the base capital (current cash while flat, the entry capital while in a trade) plus the
 selected PnL. The bot exits at market as soon as the position reaches that net target (the threshold is grossed up for
 the exit fee and slippage). Set it to 0 to disable. The threshold is checked intrabar by the 15s price monitor and again
-on every closed bar; editing it also applies to an open trade.
+on every closed bar; editing it also applies to an open trade. **When a take-profit is set it also caps the stop:** the
+hard stop and the initial/trail reference are tightened so the worst-case loss (stop distance + the 5× stop-slippage
+stress) cannot exceed the TP's net profit — a minimum 1:1 payoff. The cost gate is deliberately independent of the TP
+(it always measures the standard 3.5 ATR stop), so a tight TP is allowed; it simply makes the round trip a larger share
+of the smaller realized risk. Only a TP smaller than the stop-slippage stress itself is rejected (the stop would sit at
+or above the fill).
 
-**Stop-to-breakeven** (optional): when enabled, once the trade has seen **+0.5R** of unrealized profit the bot floors
-both the close-based trail and the resting exchange stop at **net breakeven + 0.15 ATR** (net breakeven is the exit
-price that returns the entry cost basis after the exit fee and slippage). Until the trail climbs above that floor the
-exchange stop sits exactly at breakeven; after that the normal `trail − 0.75 ATR` rule takes over and the stop trails
-up. The dashboard exposes a checkbox next to the take-profit control; existing bots keep it disabled after the schema v8
-migration, and editing it applies to an open trade too. Because the floor is persisted in the existing
-`stop`/`restingStop` fields, the live executor replaces the exchange stop automatically.
+**Stop-to-breakeven** (optional): when enabled, the bot floors both the close-based trail and the resting exchange stop
+at **net breakeven + 0.15 ATR** (net breakeven is the exit price that returns the entry cost basis after the exit fee
+and slippage). Without a take-profit the arm is **+0.5R** of unrealized profit, unchanged. With a take-profit the arm is
+**50% of the distance to the TP**, so the stop is protected before the target instead of after it. Until the trail
+climbs above that floor the exchange stop sits exactly at breakeven; after that the normal `trail − 0.75 ATR` rule
+takes over and the stop trails up. The dashboard exposes a checkbox next to the take-profit control; existing bots keep
+it disabled after the schema v8 migration, and editing it applies to an open trade too. Because the floor is persisted
+in the existing `stop`/`restingStop` fields, the live executor replaces the exchange stop automatically.
+
+**Cooldown** (per bot, on by default): after an exit the bot waits 6–48 bars (longer after a stop or a losing streak)
+before it may open a new trade. The **Disable cooldown** checkbox in the create/edit dialog removes that pause; the
+account-level protections (10% cash-drawdown pause, rolling-loss cap, strategy degradation) still apply. Disabling it
+also releases an active cooldown immediately (the counter is simply ignored and expires on its own).
 
 ## Security
 - Plaintext API traffic from public addresses is refused (`FORCE_HTTPS`) and page requests redirect to HTTPS.
@@ -163,8 +175,9 @@ migration, and editing it applies to an open trade too. Because the floor is per
 | `TEST_DB_RESET` | 0 | `1` = re-copy the live database and reset the paper account on boot (test mode) |
 | `BINANCE_BASE_URL` | `https://api.binance.com` | execution + account endpoint (live mode only) |
 | `BINANCE_DATA_URL` | `https://api.binance.com` | public candles / universe / paper prices (mainnet in both modes) |
+| `BINANCE_WS_URL` | `wss://stream.binance.com:9443` | public websocket base (dashboard live prices, 1s trail feed); mainnet in both modes |
 | `UNIVERSE_TAGS_URL` | Binance product metadata | `Monitoring` / `bStocks` tags for the universe filter; empty disables the tag layer |
-| `FETCH_DELAY_MS` | 5000 | wait after each 4h boundary before fetching |
+| `FETCH_DELAY_MS` | 5000 | wait after each 1h boundary before fetching |
 | `STOP_POLL_SECONDS` | 15 | resting-stop reconciliation + backstop period (min 5) |
 | `MAX_ENTRY_SLIPPAGE_PCT` | 1 | refuse a buy priced more than this above the reference |
 | `BALANCE_TTL_SECONDS` | 10 | balance cache for the dashboard / ledger view |
@@ -190,13 +203,31 @@ credentials are absent. `MODE=test` never reads `BINANCE_API_KEY` / `BINANCE_API
 - A bar is evaluated once every asset the bot tracks has it (or 10 minutes after it closed, so a halted pair cannot stall
   a bot).
 - Every entry commits the bot's whole cash allocation; entries below the 10 USDT minimum notional are skipped.
-- Live fills differ from the 4h open used by the signal; P/L is booked from the real fill. Stop slippage is stress-tested
+- Live fills differ from the 1h open used by the signal; P/L is booked from the real fill. Stop slippage is stress-tested
   at 5× when computing the worst-case stop distance.
 - After downtime a position is not checked against its close-based trail for the skipped bars (no replay); the
-  resting hard stop and the 180-bar time cap still apply.
+  resting hard stop and the 48-bar time cap still apply.
 - Deactivating / deleting a bot "now" sells the position for real first; if that sell fails the request errors and the
   position stays managed (the sell is retried automatically).
 
 ## Documentation
 `AGENT.md` architecture and remaining tasks · `schema.sql` locked DB schema (v9) · `openapi.yml` HTTP API ·
 `bot/BOT_SPEC.md` strategy and universe specification.
+
+## Candle timeframe (1h)
+The whole bot runs on **1h candles**. The timeframe lives in one place, `src/time.ts` (`BAR_MS`, `BAR_INTERVAL`,
+`BAR_LABEL`); everything defined "per day" (`BARS_PER_DAY` = 24, the day-end bar at 23:00 UTC, the 24h alert
+de-duplication, the 24h stats and the 30-day median) is derived from it.
+
+- **Strategy lengths are in bars, not hours.** Donchian-40, EMA200, ATR14, the 20-bar volume average, the 60-bar
+  relative return and the other indicator windows are unchanged, so on 1h they look back 4× less wall-clock time than
+  they did on 4h. The risk timers in `src/params.ts` are bar counts too: drawdown pause (42), rolling-loss window (42),
+  cooldowns (6/12/48), degrade freeze (180), time stop (48) and stagnation exit (24) now span 1h bars. Multiply them by
+  4 if you want the same wall-clock durations as the 4h version; re-validate before trading real funds either way.
+- **Upgrading an existing database** (schema v10 → v11) is automatic: stored 4h candles and features are dropped
+  (the worker re-fetches 1h history), the bar indices inside each bot's state are multiplied by 4 so pauses, freezes
+  and the rolling-loss window keep their wall-clock meaning, and the universe is rescanned. Relative counters
+  (`cooldown`, `barsHeld`) are left as they are, so switch while bots are flat. Paper mode (`data-test/`) migrates the
+  same way when its copy is opened.
+- **REST budget.** The worker now wakes every hour instead of every four. The universe scan costs 5 request weight per
+  candidate (one 722-bar kline call, weight 5) instead of 3 (452 4h bars + 26 1h bars), still under the 1200/min cap.

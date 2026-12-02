@@ -1,19 +1,21 @@
 # binance spot tradign bot design 
-## Donchian parameters 4H:
+## Donchian parameters 1H:
+(All lengths below are in bars. They were specified on 4h candles and are applied unchanged to 1h candles, so each window now covers 4x less wall-clock time; re-validate before trading real funds.)
+
 | element | suggested | reason |
 |---|---|---|
 | `donchian` | **40, current bar excluded** | Keep |
 | `ema` | **200, `adjust=False`, `min_periods=400`** (or SMA-seeded) | Seed weight is still about 13% at bar 200; 400 bars cuts it to about 2% and screens out young listings |
 | `volume_mult` | **1.5 × `volSma20`**, plus **ceiling 5×** | 1.2x passes about 35-45% of bars; the ceiling rejects blow-off candles |
 | extension gate | **skip if close > level + 2.0 ATR** | Late entries have poor stop-to-reward |
-| initial stop | **`entry − 3.0 × ATR14`** | Keep |
-| hard stop | **`entry − 3.5 × ATR14`**, resting intrabar | Closer to the sizing distance, so realized risk matches the budget |
+| initial stop | **`entry − 3.0 × ATR14`** (capped to the TP's net profit when a take-profit is set) | Keep |
+| hard stop | **`entry − 3.5 × ATR14`**, resting intrabar; capped so hard-stop + 5× slip ≤ TP net profit (1:1) | Closer to the sizing distance, so realized risk matches the budget |
 | resting stop ratchet | **`max(hardStop, trailStop − 0.75 ATR)`**, updated each scan | Locks in gains against flash crashes between closes |
 | trail | **same**, sweep 2.5-4.0 | Look for a plateau, not a peak |
 | trail exit | **same** | Keep |
-| stop-to-breakeven | **optional, off by default**: after `maxUnrealizedR ≥ 0.5R`, floor both stops at net breakeven + 0.15 ATR, then let the trail continue up | Protects a winner without waiting for the 4h close |
-| time stop | **`barsHeld ≥ 180`** (keep) | Safety valve only |
-| stagnation exit | **exit at bar 30-40 if max unrealized < +1R** | Frees capital under one-trade-at-a-time |
+| stop-to-breakeven | **optional, off by default**: without a TP, after `maxUnrealizedR ≥ 0.5R`; with one, at 50% of the distance to the TP; floor both stops at net breakeven + 0.15 ATR | Protects a winner without waiting for the bar close |
+| time stop | **`barsHeld ≥ 48`** (keep) | Safety valve only |
+| stagnation exit | **exit at bar 24 if max unrealized < +1R** | Frees capital under one-trade-at-a-time |
 | sizing | **whole cash per entry** (the bot's capital allocation is the risk budget) | No separate risk % or position cap; the worst-case stop distance defines the loss |
 | stop band gate | **drop**, or make the stop structure-based so it varies | Redundant when the stop is always exactly 3.0 ATR |
 | score weights (A) | **same starting weights**, run ablations | Confirm each term adds value and isn't correlated with another |
@@ -24,15 +26,15 @@
 | costs: stop slip | **stress test at 5×** | Stops fill in the worst conditions |
 
 ## Universe Filter Conditions:
-## Universe filter for Donchian-40 / EMA200 / 4h long-only
+## Universe filter for Donchian-40 / EMA200 / 1h long-only
 
 These filters select assets where this specific setup has structural reasons to work: enough liquidity to enter and exit cleanly, enough volatility to pay for costs, and a tendency to trend rather than chop. All are computed on closed bars and refreshed twice a day, at **00:00 and 11:45 UTC**.
 
 | # | filter | condition | why |
 |---|---|---|---|
-| 1 | **Eligibility** | status TRADING, quote = USDT, spot allowed, no `Monitoring` or `bStocks` tag (`Seed` listings are allowed), not a stablecoin, leveraged token, or wrapped/pegged asset (WBTC, WBETH, etc.) | Pegged, leveraged and tokenized-equity assets have no real crypto breakouts and distort rankings |
+| 1 | **Eligibility** | status TRADING, quote = USDT, spot allowed, no `Monitoring` or `bStocks` tag (`Seed` listings are allowed; `Monitoring` is allowed in paper mode `MODE=test`), not a stablecoin, leveraged token, or wrapped/pegged asset (WBTC, WBETH, etc.) | Pegged, leveraged and tokenized-equity assets have no real crypto breakouts and distort rankings |
 | 2 | **Liquidity** | 24h quote volume ≥ $2M over the 24 closed 1h bars **and** 30-day median daily dollar volume ≥ $1.5M | filters low-volume markets while the median rejects one-off volume spikes |
-| 3 | **History** | at least 450 contiguous 4h bars (about 75 days), no gaps | Matches `dataOk` at 400 bars, plus a buffer for the Donchian-40 and ATR warmup |
+| 3 | **History** | at least 450 contiguous 1h bars (about 19 days), no gaps | Matches `dataOk` at 400 bars, plus a buffer for the Donchian-40 and ATR warmup |
 
 
 ## filtering results (2026-11-28 snapshot):

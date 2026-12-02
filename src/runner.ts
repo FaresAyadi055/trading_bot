@@ -1,5 +1,5 @@
 import { db, tx, setMeta } from './db'
-import { BAR_GRACE_MS, BAR_MS, LIVE_BAR_MAX_AGE_MS, WINDOW, barIndex, isDayEndBar, lastClosedBar } from './time'
+import { BAR_GRACE_MS, BAR_LABEL, BAR_MS, LIVE_BAR_MAX_AGE_MS, WINDOW, barIndex, isDayEndBar, lastClosedBar } from './time'
 import { buildSeries, latestMarket, rowAt, type Row, type Series } from './features'
 import { newDay, stepBot } from './engine'
 import { rt } from './runtime'
@@ -110,7 +110,7 @@ export function skipStaleBars(botId: string, now = Date.now()): number {
   st.counters.skipped_bars = (st.counters.skipped_bars ?? 0) + n
   st.day = newDay(barIndex(newestStale) + 1)
   const fx = newFx()
-  fx.events.push({ ts: now, kind: 'bars_skipped', symbol: st.position?.symbol ?? null, detail: `${n} closed 4h bar(s) up to ${new Date(newestStale).toISOString()} were not evaluated (interruption, no replay)` })
+  fx.events.push({ ts: now, kind: 'bars_skipped', symbol: st.position?.symbol ?? null, detail: `${n} closed ${BAR_LABEL} bar(s) up to ${new Date(newestStale).toISOString()} were not evaluated (interruption, no replay)` })
   tx(() => { saveState(botId, st, newestStale); writeFx(botId, fx) })
   return n
 }

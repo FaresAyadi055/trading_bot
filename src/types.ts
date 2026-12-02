@@ -11,9 +11,9 @@ export interface Position {
   entryFill: number
   qty: number
   notional: number         // USDT spent (cost basis, fee included)
-  initialStop: number      // entry - 3.0 ATR14
+  initialStop: number      // entry - 3.0 ATR14 (capped when a take-profit requires a 1:1 risk/reward)
   stop: number             // current trail stop (close-based trail exit level; never loosened)
-  hardStop: number         // entry - 3.5 ATR14, the intrabar hard stop
+  hardStop: number         // entry - 3.5 ATR14, or the TP-capped stop when that is tighter (intrabar hard stop)
   restingStop: number      // max(hardStop, stop - 0.75 ATR), the level resting on Binance
   stopOrderId?: string | null
   stopOrderPlaced?: number // stop price of the order currently resting on the exchange
@@ -30,14 +30,14 @@ export interface PendingOrder {
   kind: 'entry' | 'exit'
   symbol: Symbol
   strategy: Strat
-  queuedBar: number        // absolute 4h bar index of the decision bar
+  queuedBar: number        // absolute bar index of the decision bar
   // entry only (frozen at the signal bar)
   score?: number; atr?: number; stopAtr?: number; slip?: number
 }
 
 export interface RegimeRec { state: 0 | 1 | 2; pending: number | null; count: number }
 
-/** Per-day (6 bars) accumulator, flushed into the Telegram daily summary and then reset. */
+/** Per-day (BARS_PER_DAY bars) accumulator, flushed into the Telegram daily summary and then reset. */
 export interface DayLog {
   startBar: number                         // absolute bar index of the first bar of the accumulation
   lines: string[]                          // human-readable actions (capped)
@@ -75,6 +75,8 @@ export interface BotRow {
   tp_pct: number | null
   /** Optional: once maxUnrealizedR reaches P.A.breakeven.atR, floor both stops at net breakeven + the ATR buffer. */
   breakeven: boolean
+  /** 1 = skip the post-exit cooldown; new entries are not blocked after a stop or a losing streak. */
+  no_cooldown: boolean
   status: 'active' | 'inactive'
   pending_action: PendingAction[]
   created_at: number

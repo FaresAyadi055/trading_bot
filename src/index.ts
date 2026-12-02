@@ -35,7 +35,10 @@ function workerSymbols() {
   }))
 }
 function syncWorker(force = false) {
-  globalThis.__tbWorker?.postMessage({ type: 'config', base: config.dataBase, delay: config.fetchDelayMs, tagsUrl: config.universeTagsUrl, symbols: workerSymbols(), force })
+  globalThis.__tbWorker?.postMessage({
+    type: 'config', base: config.dataBase, delay: config.fetchDelayMs, tagsUrl: config.universeTagsUrl,
+    symbols: workerSymbols(), force,
+  })
 }
 
 let universeReqId = 0
@@ -55,7 +58,7 @@ function refreshUniverse(force = false) {
   const slot = universeSlotAt(now)
   const lastSlot = Number(getMeta('universe_slot') ?? 0) || 0
   if (!force && lastSlot >= slot) return false
-  // A slot that lands on a 4h boundary must wait for that boundary's candle cycle: the snapshot and the signal
+  // A slot that lands on a bar boundary must wait for that boundary's candle cycle: the snapshot and the signal
   // pass have to be built from the same closed bar, and the scan must not run while a fetch is in flight.
   if (!force && slot % BAR_MS === 0 && (Number(getMeta('worker_last_cycle') ?? 0) || 0) < slot) return false
   if (!force && universeRequestedAt && now - universeRequestedAt < UNIVERSE_REQUEST_TTL) return false
@@ -184,7 +187,7 @@ app.get('/api/status', (c) => {
   const uni = universeStatus()
   return c.json({
     now: Date.now(), nextBarAt: (Math.floor(Date.now() / BAR_MS) + 1) * BAR_MS, strategy: STRATEGY_VERSION,
-    strategies: STRATEGY_NAME, regimeAnchor: P.regimeAnchor, binanceBase: config.dataBase, executionBase: config.executionBase, mode: config.mode, exchange: getExchange().name, live: rt.live,
+    strategies: STRATEGY_NAME, regimeAnchor: P.regimeAnchor, binanceBase: config.dataBase, binanceWs: config.binanceWs, executionBase: config.executionBase, mode: config.mode, exchange: getExchange().name, live: rt.live,
     auth: c.get('auth'), secure: isSecureRequest(c),
     universe: { selected: uni.selected.length, max: uni.maxAssets, candidates: uni.candidates, updatedAt: uni.updatedAt, updatedBar: uni.updatedBar, progress: getMeta('universe_progress'), error: getMeta('universe_error') },
     symbolsTracked: tracked, symbolsPulled: pulled, symbolsPaused: tracked.filter((s) => !pulled.includes(s)),

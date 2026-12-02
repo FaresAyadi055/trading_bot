@@ -1,6 +1,6 @@
 import { test, expect } from 'bun:test'
 import { eligibleSymbol, historyCheck, medianDailyVolume, nextUniverseSlot, quoteVolume24h, selectUniverse, universeLooksBroken, universeSlotAt, type UniverseCandidate } from '../src/universe'
-import { BAR_MS } from '../src/time'
+import { BARS_PER_DAY, BAR_MS } from '../src/time'
 import type { Candle } from '../src/types'
 
 const candles = (n: number): Candle[] =>
@@ -80,17 +80,20 @@ test('eligibility: real assets ending in UP / RUP / SETUP are not mistaken for l
   }
 })
 
-test('eligibility: Monitoring and bStocks are rejected, Seed listings are allowed', () => {
+test('eligibility: Monitoring and bStocks are always rejected, Seed listings are allowed', () => {
   const row = (tags?: string[]) => ({ symbol: 'BTCUSDT', status: 'TRADING', quoteAsset: 'USDT', isSpotTradingAllowed: true, tags })
   expect(eligibleSymbol(row(undefined))).toBe(true)
   expect(eligibleSymbol(row([]))).toBe(true)
   expect(eligibleSymbol(row(['spot']))).toBe(true)
   expect(eligibleSymbol(row(['Seed']))).toBe(true)
   expect(eligibleSymbol(row(['seed']))).toBe(true)
+  // An asset under review is a delisting risk in every mode.
   expect(eligibleSymbol(row(['Monitoring']))).toBe(false)
   expect(eligibleSymbol(row(['monitoring']))).toBe(false)
-  expect(eligibleSymbol(row(['bStocks']))).toBe(false)
   expect(eligibleSymbol(row(['Monitoring', 'Seed']))).toBe(false)
+  // Tokenized equities trade on an equity calendar and gap outside crypto hours.
+  expect(eligibleSymbol(row(['bStocks']))).toBe(false)
+  expect(eligibleSymbol(row(['Monitoring', 'bStocks']))).toBe(false)
 })
 
 test('liquidity: the 24h floor AND the 30-day median floor must both hold', () => {
@@ -120,17 +123,19 @@ test('24h volume: exactly 24 closed 1h bars ending at the requested hour', () =>
 })
 
 test('median daily volume: 30 complete 24h windows anchored at the newest bar, NaN when short', () => {
-  const bars = Array.from({ length: 180 }, (_, i) => ({ t: i * BAR_MS, o: 1, h: 1, l: 1, c: 1, v: 6 }))
-  expect(medianDailyVolume(bars)).toBe(36) // 6 bars/day x (6 volume x 1 close)
-  bars[179] = { ...bars[179]!, v: 600 } // newest day is 100x: a spike must not move the median
-  expect(medianDailyVolume(bars)).toBe(36)
-  expect(Number.isNaN(medianDailyVolume(bars.slice(0, 179)))).toBe(true)
+  const need = 30 * BARS_PER_DAY // 720 bars at 1h
+  const bars = Array.from({ length: need }, (_, i) => ({ t: i * BAR_MS, o: 1, h: 1, l: 1, c: 1, v: 6 }))
+  expect(medianDailyVolume(bars)).toBe(6 * BARS_PER_DAY) // BARS_PER_DAY bars x (6 volume x 1 close)
+  bars[need - 1] = { ...bars[need - 1]!, v: 600 } // newest day is ~100x on one bar: a spike must not move the median
+  expect(medianDailyVolume(bars)).toBe(6 * BARS_PER_DAY)
+  expect(Number.isNaN(medianDailyVolume(bars.slice(0, need - 1)))).toBe(true)
 })
 
 test('median daily volume: the anchor can be pinned to the scan bar (a scan may span a boundary)', () => {
-  const bars = Array.from({ length: 186 }, (_, i) => ({ t: i * BAR_MS, o: 1, h: 1, l: 1, c: 1, v: 6 }))
-  bars[185] = { ...bars[185]!, v: 6000 } // a newer bar that must not enter the windows
-  expect(medianDailyVolume(bars, 30, 179 * BAR_MS)).toBe(36)
+  const need = 30 * BARS_PER_DAY
+  const bars = Array.from({ length: need + BARS_PER_DAY / 4 }, (_, i) => ({ t: i * BAR_MS, o: 1, h: 1, l: 1, c: 1, v: 6 }))
+  bars[bars.length - 1] = { ...bars[bars.length - 1]!, v: 6000 } // a newer bar that must not enter the windows
+  expect(medianDailyVolume(bars, 30, (need - 1) * BAR_MS)).toBe(6 * BARS_PER_DAY)
   expect(Number.isNaN(medianDailyVolume(bars, 30, 999 * BAR_MS))).toBe(true) // anchor not present
 })
 

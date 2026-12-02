@@ -18,7 +18,7 @@ export const P = {
   slip: { major: 0.0005, mid: 0.001, alt: 0.0015, illiquid: 0.002 },
   stopSlipMult: 5.0,
 
-  // ---- Donchian-40 / EMA200 / 4h long-only ----
+  // ---- Donchian-40 / EMA200 / 1h long-only (all lengths below are in bars) ----
   A: {
     donchian: 40,
     ema: 200,
@@ -31,13 +31,51 @@ export const P = {
     trailAtr: 3.0,
     /** Resting stop = max(hardStop, trailStop - 0.75 ATR), refreshed every scan. */
     restingTrailAtr: 0.75,
-    /** Optional per bot: once maxUnrealizedR reaches `atR`, floor both stops at net breakeven + `bufferAtr` ATR. */
-    breakeven: { atR: 0.5, bufferAtr: 0.15 },
+    /**
+     * Optional per bot: floor both stops at net breakeven + `bufferAtr` ATR once the trade is protected. Without a
+     * take-profit the arm is `atR` of the initial-stop distance; with one it is `tpArmFraction` of the TP distance.
+     */
+    breakeven: { atR: 0.5, bufferAtr: 0.15, tpArmFraction: 0.5 },
     /** Safety valve: free the slot if the trade never reached +1R by this bar. */
-    stagnationBars: 36,
+    stagnationBars: 24,
     stagnationMinR: 1.0,
   },
-  maxHoldBars: 180,
+  maxHoldBars: 48,
+
+  /**
+   * Dynamic range trailing stop (bot/TRAIL_PLAN.md §4). Evaluated once per closed 1s kline for
+   * dynamic-mode positions; it replaces the close-based ATR trail / break-even for those bots.
+   * `scale = (atr / entry)^2 / atrSeconds` converts the 1h ATR into a per-tick variance, so
+   * `windowTicks = 60` is one minute of 1s returns.
+   */
+  trail: {
+    /** B0 = stopAtr * atr14, frozen at the real fill. */
+    stopAtr: 2.0,
+    windowTicks: 60,
+    tickSeconds: 1,
+    atrSeconds: 3600,
+    kUp: 0.25,
+    kDown: 0.5,
+    gDown: 1.0,
+    downCap: 2.0,
+    /** 1s closes kept, including the current one (W + 1). */
+    seedBars: 61,
+  },
+
+  /** 1s kline feed guard (bot/TRAIL_PLAN.md §5). Locked defaults; transport URL lives in config. */
+  feed: {
+    /** A closed bar older than this means the feed is stale. Closed bars arrive every second. */
+    staleAfterMs: 3_000,
+    /** Gaps up to this many seconds are accepted (no REST round-trip); larger gaps force a backfill. */
+    gapToleranceMs: 3_000,
+    /** Consecutive malformed messages before the socket is considered down. */
+    maxMalformed: 5,
+    backoffBaseMs: 500,
+    backoffCapMs: 30_000,
+    backoffJitter: 0.2,
+    /** Longest gap replayed from 1s REST; older gaps use the 1m fallback. */
+    maxResyncSec: 3_600,
+  },
 
   score: {
     breakoutCapAtr: 1.0,
@@ -80,12 +118,12 @@ export const P = {
     volume24hMinUsd: 2_000_000,
     /** Layer 2b: minimum median daily dollar volume over the last `medianDailyDays` complete days. */
     medianDailyMinUsd: 1_500_000,
-    /** Days in the median: 30 non-overlapping 24h windows, each made of 6 closed 4h bars. */
+    /** Days in the median: 30 non-overlapping 24h windows, each made of 24 closed 1h bars. */
     medianDailyDays: 30,
-    /** Layer 3: minimum contiguous 4h bars (matches the EMA warmup plus a buffer). */
+    /** Layer 3: minimum contiguous 1h bars (matches the EMA warmup plus a buffer). */
     historyBars: 450,
     /**
-     * Refresh slots, in hours UTC. 00:00 is the daily close / Asian open (the 20:00 bar closes exactly then);
+     * Refresh slots, in hours UTC. 00:00 is the daily close / Asian open (the 23:00 bar closes exactly then);
      * 11:45 is just before the 12:00 bar, so the London session's volume reaches the ranking.
      */
     updateHoursUtc: [0, 11.75],
@@ -102,4 +140,4 @@ export function slipFor(symbol: string, volumeUsdMedian: number): number {
   return P.slip.illiquid
 }
 
-export const STRATEGY_VERSION = 'Donchian-40 / EMA200 / 4h long-only (BOT_SPEC)'
+export const STRATEGY_VERSION = 'Donchian-40 / EMA200 / 1h long-only (BOT_SPEC)'

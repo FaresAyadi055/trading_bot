@@ -1,12 +1,13 @@
-// Bun Worker: the only place that talks to the Binance public REST API. It fetches closed 4h candles for the
-// symbols the main thread asks for, refreshes the dynamic universe daily, and posts the results back.
-// No websocket: one timer wakes the worker just after every 4h boundary, so it is idle in between.
+// Bun Worker: the only place that talks to the Binance public REST API. It fetches closed 1h candles for the
+// symbols the main thread asks for, refreshes the dynamic universe twice a day, and posts the results back.
+// No websocket: one timer wakes the worker just after every 1h boundary, so it is idle in between.
 //
 // REST budget (important on a Pi Zero 2W): a conservative weight limiter (<=1200 weight/min, Binance allows 6000),
 // request spacing, 429/418 Retry-After handling, one exchangeInfo / ticker call for the whole market, a 24h-volume
-// pre-filter, and only 452 klines per surviving candidate (the 450-bar history check).
+// pre-filter, and a single kline request per surviving candidate (enough bars for the 450-bar history check and
+// the 30-day median daily volume, which also yields the exact 24h volume).
 import { P } from './params'
-import { BAR_MS, lastClosedBar, lastClosedHour } from './time'
+import { BARS_PER_DAY, BAR_INTERVAL, BAR_MS, lastClosedBar } from './time'
 import { historyCheck, eligibleSymbol, liquidityOk, medianDailyVolume, quoteVolume24h, selectUniverse, type UniverseCandidate } from './universe'
 import type { Candle } from './types'
 
@@ -110,8 +111,8 @@ async function ticker24h(): Promise<Map<string, { quoteVolume: number }>> {
 /** Binance klines request weight by `limit`: 1–100 → 1, 101–500 → 2, 501–1000 → 5, 1001–1500 → 10. */
 const klineWeight = (limit: number) => (limit <= 100 ? 1 : limit <= 500 ? 2 : limit <= 1000 ? 5 : 10)
 
-/** Klines. `since` null = newest `bars` candles; otherwise only the missing tail (4h only). */
-async function klines(symbol: string, since: number | null, bars = 1000, interval = '4h'): Promise<Candle[]> {
+/** Klines. `since` null = newest `bars` candles; otherwise only the missing tail (bot timeframe only). */
+async function klines(symbol: string, since: number | null, bars = 1000, interval = BAR_INTERVAL): Promise<Candle[]> {
   const now = Date.now()
   const stale = since == null || (now - since) / BAR_MS > 990
   const limit = stale ? bars : Math.min(bars, Math.max(2, Math.ceil((now - since) / BAR_MS) + 2))
@@ -120,7 +121,7 @@ async function klines(symbol: string, since: number | null, bars = 1000, interva
   return rows.filter((r) => Number(r[6]) < now).map((r) => ({ t: Number(r[0]), o: +r[1], h: +r[2], l: +r[3], c: +r[4], v: +r[5] }))
 }
 
-// ---------------------------------------------------------------- 4h candle cycle
+// ---------------------------------------------------------------- candle cycle (one per bar)
 async function cycle() {
   if (running) { dirty = true; return }
   running = true; dirty = false
@@ -158,25 +159,24 @@ async function cycle() {
 // daily volume), and >=450 contiguous bars. Survivors rank by 24h volume and cap at `maxAssets`.
 interface UniverseReq { id: number; maxAssets: number; slot: number }
 
-/** The scan must never overlap a 4h candle fetch: both read the same bars and share the rate budget. */
+/** The scan must never overlap a candle fetch: both read the same bars and share the rate budget. */
 async function awaitIdle(deadlineMs = 5 * 60_000): Promise<void> {
   const deadline = Date.now() + deadlineMs
   while (running && Date.now() < deadline) await sleep(500)
 }
 
 /**
- * Wait until the exchange has published both the 4h bar and the 1h bar the snapshot is anchored on. The universe
- * snapshot and the signal pass must be built from the same closed bar: ranking on a tail that is one bar short
- * would shift every median window and admit/drop assets for a whole slot.
+ * Wait until the exchange has published the bar the snapshot is anchored on. The universe snapshot and the
+ * signal pass must be built from the same closed bar: ranking on a tail that is one bar short would shift every
+ * median window and admit/drop assets for a whole slot.
  */
-async function awaitBars(expect4h: number, expect1h: number, deadlineMs = 120_000): Promise<boolean> {
+async function awaitBar(expect: number, deadlineMs = 120_000): Promise<boolean> {
   const deadline = Date.now() + deadlineMs
   for (;;) {
     try {
-      const [c4, c1] = await Promise.all([klines(P.regimeAnchor, null, 2), klines(P.regimeAnchor, null, 2, '1h')])
-      const last4 = c4.length ? c4[c4.length - 1]!.t : 0
-      const last1 = c1.length ? c1[c1.length - 1]!.t : 0
-      if (last4 >= expect4h && last1 >= expect1h) return true
+      const c = await klines(P.regimeAnchor, null, 2)
+      const last = c.length ? c[c.length - 1]!.t : 0
+      if (last >= expect) return true
     } catch { /* retry until the deadline */ }
     if (Date.now() >= deadline) return false
     await sleep(5_000)
@@ -201,36 +201,34 @@ async function scanUniverse(req: UniverseReq) {
       .sort((a, b) => (ticker.get(b.symbol)?.quoteVolume ?? 0) - (ticker.get(a.symbol)?.quoteVolume ?? 0))
 
     // Anchor the snapshot on the newest bar that is closed right now, and do not rank until it is published.
-    const expect4h = lastClosedBar()
-    const expect1h = lastClosedHour()
-    if (!(await awaitBars(expect4h, expect1h))) {
-      post({ type: 'universeError', id: req.id, retryable: true, message: `bar ${new Date(expect4h).toISOString()} is not published yet` })
+    const expect = lastClosedBar()
+    if (!(await awaitBar(expect))) {
+      post({ type: 'universeError', id: req.id, retryable: true, message: `bar ${new Date(expect).toISOString()} is not published yet` })
       return
     }
+    // One request per symbol covers both the 450-bar history check and the 30 complete days of the median
+    // (30 x 24 = 720 bars at 1h), with 2 spare bars: one for the still-open candle, one of margin.
+    const need = Math.max(P.universe.historyBars, P.universe.medianDailyDays * BARS_PER_DAY) + 2
 
     const candidates: UniverseCandidate[] = []
     let done = 0, stale = 0, noVolume = 0
     for (const s of pre) {
       try {
-        // 452 bars leave one bar of margin after dropping the still-open candle (need 450 closed).
-        const [cs, h1] = await Promise.all([
-          klines(s.symbol, null, P.universe.historyBars + 2),
-          klines(s.symbol, null, 26, '1h'),
-        ])
-        // Anchor every symbol on the snapshot bar, even if this scan spans the next 4h boundary: a symbol that is
+        const cs = await klines(s.symbol, null, need)
+        // Anchor every symbol on the snapshot bar, even if this scan spans the next bar boundary: a symbol that is
         // behind the bar, or missing it, is dropped rather than ranked on a stale/mixed tail.
-        const i = cs.findIndex((c) => c.t === expect4h)
+        const i = cs.findIndex((c) => c.t === expect)
         if (i < 0) { stale++; continue }
         const at = i === cs.length - 1 ? cs : cs.slice(0, i + 1)
-        const qv24 = quoteVolume24h(h1, expect1h)
+        const qv24 = quoteVolume24h(at, expect) // the bot timeframe is 1h, so the same candles give the exact 24h volume
         if (!Number.isFinite(qv24)) { noVolume++; continue }
-        candidates.push({ symbol: s.symbol, quoteVolume24h: qv24, medianDailyUsd: medianDailyVolume(at, P.universe.medianDailyDays, expect4h), ...historyCheck(at) })
+        candidates.push({ symbol: s.symbol, quoteVolume24h: qv24, medianDailyUsd: medianDailyVolume(at, P.universe.medianDailyDays, expect), ...historyCheck(at) })
       } catch (e) {
         if (!(e instanceof FetchError && e.permanent)) post({ type: 'error', symbol: s.symbol, message: String(e) })
       }
       if (++done % 20 === 0) post({ type: 'universeProgress', id: req.id, done, total: pre.length })
     }
-    if (stale || noVolume) console.warn(`[universe] skipped ${stale} stale / ${noVolume} incomplete-volume symbol(s) at ${new Date(expect4h).toISOString()}`)
+    if (stale || noVolume) console.warn(`[universe] skipped ${stale} stale / ${noVolume} incomplete-volume symbol(s) at ${new Date(expect).toISOString()}`)
 
     const { rows, selected } = selectUniverse(candidates, { maxAssets: req.maxAssets })
     post({

@@ -43,7 +43,7 @@ export function buildSeries(candles: Candle[]): Series {
   const volumeUsdMedian = ind.rollingMedian(v.map((x, i) => x * c[i]!), 180)
 
   const dataOk = new Uint8Array(n), signalA = new Uint8Array(n)
-  let lastGap = -Infinity // index of the most recent missing 4h bar
+  let lastGap = -Infinity // index of the most recent missing bar
   for (let i = 0; i < n; i++) {
     if (i > 0 && t[i]! - t[i - 1]! !== BAR_MS) lastGap = i
     const finite = [ema200[i], atr14[i], donchian40[i], donchianLow40[i], volSma20[i], volRatio[i], persistenceEr[i], relReturn[i]]

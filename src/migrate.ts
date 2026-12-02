@@ -5,7 +5,7 @@ import { newBotState, newDay } from './engine'
 import { barIndex } from './time'
 import type { BotState, Position } from './types'
 
-export const SCHEMA_VERSION = 10
+export const SCHEMA_VERSION = 12
 
 export function migrate(db: Database, from: number): void {
   if (from < 2) v1ToV2(db)
@@ -17,6 +17,8 @@ export function migrate(db: Database, from: number): void {
   if (from < 8) v7ToV8(db)
   if (from < 9) v8ToV9(db)
   if (from < 10) v9ToV10(db)
+  if (from < 11) v10ToV11(db)
+  if (from < 12) v11ToV12(db)
   db.query("INSERT INTO meta(key,value) VALUES('schema_version',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value").run(String(SCHEMA_VERSION))
 }
 
@@ -152,4 +154,50 @@ function v9ToV10(db: Database) {
     if (row && Number(row.value) === 50) db.query("UPDATE meta SET value='60' WHERE key='universe_max_assets'").run()
     db.query("INSERT OR IGNORE INTO meta(key,value) VALUES('universe_max_assets','60')").run()
   })()
+}
+
+/**
+ * v11 (timeframe 4h -> 1h): the bot now runs on 1h candles.
+ *  - Stored candles / features are 4h data and must not be mixed with 1h bars (contiguity, EMA, ATR): they are
+ *    dropped and the worker re-fetches 1h history for the symbols the bots need.
+ *  - Bar indices persisted in the bot state are absolute (floor(t / BAR_MS)). A 4h index i is the 1h index 4*i, so
+ *    every stored index is multiplied by 4: pauses, freezes, the rolling-loss window and alert de-duplication keep
+ *    their wall-clock meaning instead of expiring (or never expiring) after the switch.
+ *  - Relative counters (cooldown, barsHeld, ...) are counts of bars and are left as they are, so an open position
+ *    keeps counting in the new bar unit. Switch while bots are flat to avoid any such mixed-unit effect.
+ *  - last_processed_bar is an open_time in ms and is unchanged; the runner skips (never replays) bars it missed.
+ *  - The universe slot is cleared so the next scheduler tick rebuilds the universe from 1h bars.
+ * Frozen: the factor 4 is deliberate and must not follow BAR_MS if it is changed again later.
+ */
+function v10ToV11(db: Database) {
+  const K = 4
+  db.transaction(() => {
+    db.exec('DELETE FROM candles')
+    db.exec('DELETE FROM symbol_features')
+    db.exec("DELETE FROM meta WHERE key='universe_slot'")
+    const ub = db.query("SELECT value FROM meta WHERE key='universe_updated_bar'").get() as { value: string } | null
+    if (ub && Number.isFinite(Number(ub.value))) db.query("UPDATE meta SET value=? WHERE key='universe_updated_bar'").run(String((Number(ub.value) + 1) * K - 1))
+
+    const states = db.query('SELECT bot_id, state FROM bot_state').all() as { bot_id: string; state: string }[]
+    for (const s of states) {
+      try {
+        const st = JSON.parse(s.state)
+        const k = (x: unknown) => (typeof x === 'number' && Number.isFinite(x) ? x * K : x)
+        if (st.pauseUntil != null) st.pauseUntil = k(st.pauseUntil)
+        if (st.frozenUntil?.A) st.frozenUntil.A = k(st.frozenUntil.A)
+        if (Array.isArray(st.closedR)) for (const r of st.closedR) r.bar = k(r.bar)
+        if (st.blockNotified) for (const key of Object.keys(st.blockNotified)) st.blockNotified[key] = k(st.blockNotified[key])
+        if (st.day?.startBar != null) st.day.startBar = k(st.day.startBar)
+        if (st.pending?.queuedBar != null) st.pending.queuedBar = k(st.pending.queuedBar)
+        if (st.exitNow?.bar != null) st.exitNow.bar = k(st.exitNow.bar)
+        db.query('UPDATE bot_state SET state=? WHERE bot_id=?').run(JSON.stringify(st), s.bot_id)
+      } catch { /* malformed: leave it to the operator */ }
+    }
+  })()
+}
+
+/** v12 (cooldown override): per-bot flag that skips the post-exit cooldown; existing bots keep the cooldown. */
+function v11ToV12(db: Database) {
+  const has = db.query("SELECT 1 FROM pragma_table_info('bots') WHERE name='no_cooldown'").get()
+  if (!has) db.exec('ALTER TABLE bots ADD COLUMN no_cooldown INTEGER NOT NULL DEFAULT 0')
 }

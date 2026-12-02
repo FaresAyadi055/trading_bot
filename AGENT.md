@@ -25,16 +25,17 @@ bun run tunnel           # standalone tunnel (the app starts it automatically wh
 | Paper account | `src/exchange.ts`, `data-test/trading.sqlite` | `MODE=test` copies the live DB once (`VACUUM INTO`) into `data-test/`, seeds fake USDT (`PAPER_START_USDT`, or enough to back the copied bots) plus the base assets of copied open positions, and simulates buys/sells/stops. `POST /api/paper/capital` / dashboard **+ add test capital** credits more. Live mode never reads these tables. |
 | Capital ledger | `src/capital.ts` | Real balances vs the bots' sub-allocations: `unallocated = free USDT − Σ bot cash`, `allocated = Σ(cash + position cost)`. `assertAllocatable` / `assertBacked` guard create, capital increase (request *and* apply time) and activate; `snapshot()` feeds `GET /api/capital` and detects drift (USDT and held-asset shortfalls). |
 | Live executor | `src/live.ts` | Turns the engine's decisions into real orders right after each bar: per-bot lock, fresh-balance capital guard before every buy, sell retries with back-off, **resting stop placement/ratchet/reconciliation**, market-sell backstop (`monitorTick`), intrabar take-profit trigger, `closeBotNow` for `when=now` API actions. Books the actual fill (`order_ref`). |
-| Worker | `src/worker.ts` | The only code calling the *public* candle/universe REST (the paper exchange additionally reads `ticker/price`). One timer wakes ~5s after each 4h boundary; rate limiter (≤1200 weight/min, request spacing, 429/418 `Retry-After`), skips symbols that already have the latest closed candle, retries lagging symbols for 10 min. Also runs the **universe scan** twice a day (00:00 and 11:45 UTC): one `exchangeInfo` + `ticker/24hr` + the public product metadata (`Monitoring`/`bStocks` tags), the $1M/24h ticker pre-filter, then 452 4h klines + 26 1h klines per survivor and `selectUniverse()`. |
-| Universe | `src/universe.ts`, `src/universe_store.ts` | Three-layer filter (`eligibleSymbol`; liquidity = 24h quote volume ≥ $2M **and** 30-day median daily dollar volume ≥ $1.5M; `historyCheck` ≥450 contiguous bars), then `selectUniverse()` ranks by 24h volume and applies `maxAssets` (default 60); persistence of every candidate and the selected list in `meta.universe_max_assets`. |
+| Worker | `src/worker.ts` | The only code calling the *public* candle/universe REST (the paper exchange additionally reads `ticker/price`). One timer wakes ~5s after each 1h boundary; rate limiter (≤1200 weight/min, request spacing, 429/418 `Retry-After`), skips symbols that already have the latest closed candle, retries lagging symbols for 10 min. Also runs the **universe scan** twice a day (00:00 and 11:45 UTC): one `exchangeInfo` + `ticker/24hr` + the public product metadata (`Monitoring`/`bStocks` tags), the $1M/24h ticker pre-filter, then one 722-bar 1h kline request per survivor (history check + 30-day median + exact 24h volume) and `selectUniverse()`. |
+| Universe | `src/universe.ts`, `src/universe_store.ts` | Three-layer filter (`eligibleSymbol`; liquidity = 24h quote volume ≥ $2M **and** 30-day median daily dollar volume ≥ $1.5M; `historyCheck` ≥450 contiguous bars), then `selectUniverse()` ranks by 24h volume and applies `maxAssets` (default 60); persistence of every candidate and the selected list in `meta.universe_max_assets`. `Monitoring` and `bStocks` tags are excluded in both paper and live mode — there is no test-only eligibility override. |
 | Runner | `src/runner.ts` | On `cycleDone`: upsert candles (rolling window), per bot evaluate the live bar(s) (`processBot`; bars older than `LIVE_BAR_MAX_AGE_MS` = 15 min are dropped by `skipStaleBars`, never replayed), persist atomically per bar, refresh `symbol_features`, GC. On `cycleDone` the app then calls `executeAll()`. |
 | Features | `src/features.ts`, `src/indicators.ts` | EMA200 (`adjust=False`, `min_periods=400`), Wilder ATR14, Donchian-40 (current bar excluded, O(n) deque), vol SMA20, Kaufman ER-20, rel. return 60, ATR percentile, median USD volume, `dataOk` (≥400 contiguous finite bars), Donchian signal (breakout + EMA + volume 1.5–5× + 2 ATR extension gate). |
 | Strategy | `src/strategy.ts`, `src/params.ts` | Score (breakout capped at ~1 ATR), cost gate, cross-section rank, regime engine. All constants in `params.ts` (locked values from BOT_SPEC). |
-| Engine | `src/engine.ts` | `stepBot`: pipeline (regime → pause/cooldown → pending order at the open → manage position → scan → bookkeeping). Whole-cash sizing (the capital allocation is the risk budget) with the worst-case stop distance (hard stop + 5× stop slippage), fees, R accounting, protections, resting-stop ratchet, stagnation exit, time stop, optional take-profit (`takeProfitPrice`, net of exit fee/slip, intrabar `TAKE_PROFIT` exit), optional per-bot stop-to-breakeven (`breakevenPrice`; after +0.5R floor both stops at net breakeven + 0.15 ATR, then trail up). Pure function of (bot, state, rows). Two paths: **simulated** (unit tests) and `live` (`StepOpts.live`): the engine only decides; `applyLiveEntry` / `closePosition(..., real fill)` book what `live.ts` actually got from the exchange. |
+| Engine | `src/engine.ts` | `stepBot`: pipeline (regime → pause/cooldown → pending order at the open → manage position → scan → bookkeeping). Whole-cash sizing (the capital allocation is the risk budget) with the worst-case stop distance (hard stop + 5× stop slippage), fees, R accounting, protections, resting-stop ratchet, stagnation exit, time stop, optional take-profit (`takeProfitPrice`, net of exit fee/slip, intrabar `TAKE_PROFIT` exit). A take-profit also caps the initial/hard stops at its net unit profit (minimum 1:1 payoff); the cost gate stays TP-independent (it always measures the 3.5 ATR stop). Optional per-bot stop-to-breakeven (`breakevenPrice`; +0.5R of the initial-stop distance without a TP, 50% of the TP distance with one; floors both stops at net breakeven + 0.15 ATR, then trails up). Pure function of (bot, state, rows). Two paths: **simulated** (unit tests) and `live` (`StepOpts.live`): the engine only decides; `applyLiveEntry` / `closePosition(..., real fill)` book what `live.ts` actually got from the exchange. |
+| Trail (not wired yet) | `src/trail.ts`, `src/feed_guard.ts`, `src/feed.ts` | The dynamic range trailing stop: pure 1s state machine (`newTrail`/`onClosedBar`), pure kline/connection guards, and the ref-counted 1s websocket feed with REST backfill. Implemented and tested; the engine/live wiring is Phase 4 of `bot/TRAIL_PLAN.md`. |
 | Bot service | `src/bots.ts`, `src/validate.ts` | Create/edit/activate/deactivate/delete, wait-for-exit pending actions, views, JSON export, `neededSymbols()`, universe→bot snapshot sync, GC; hand-written request validation. Assets are no longer user-editable. |
 | Notifications | `src/messages.ts`, `src/summary.ts`, `src/notify.ts` | Messages are composed when the event happens and written to the `notifications` outbox in the same transaction as the bar; `flushNotifications` delivers and deletes them. Daily summary builder. |
-| Schema | `schema.sql`, `src/schema.ts`, `src/migrate.ts` | Locked schema v9 (`universe`, paper tables, `bots.tp_pct`, `bots.breakeven`; the old `bots.all_in` flag was dropped), applied idempotently; v1–v8 databases are upgraded in place. |
-| Dashboard | `public/index.html` | Vanilla client-side rendering; sign-in exchanges the access token for an HttpOnly session cookie; LIVE/TEST badge, dynamic-universe panel (selection, max size, refresh), capital panel (`/api/capital`), live prices fetched directly from Binance. No manual asset picker. |
+| Schema | `schema.sql`, `src/schema.ts`, `src/migrate.ts` | Locked schema v12 (`universe`, paper tables, `bots.tp_pct`, `bots.breakeven`, `bots.no_cooldown`; the old `bots.all_in` flag was dropped), applied idempotently; v1–v11 databases are upgraded in place. |
+| Dashboard | `public/index.html` | Vanilla client-side rendering; sign-in exchanges the access token for an HttpOnly session cookie; LIVE/TEST badge, dynamic-universe panel (selection, max size, refresh), capital panel (`/api/capital`), live prices streamed directly from Binance's combined `miniTicker` websocket (`binanceWs` from `/api/status`; no REST price polling). No manual asset picker. |
 
 Recovery: all state is in SQLite (WAL). Every processed bar commits bot cash + `bot_state` + transactions + events +
 outbox rows in one transaction and advances `bot_state.last_processed_bar`, so a crash re-processes at most the bar that
@@ -55,9 +56,9 @@ everything it owns. `notifications` is a transient outbox.
 - `neededSymbols()` = for each **active** bot: the symbol it holds / has an order pending on, else its whole `assets`
   list. `bots.assets` is a snapshot of the global selected universe, refreshed by `syncUniverseToBots()` (a held symbol
   is always kept). The worker fetches exactly that set.
-- The universe is global, not per bot. It is rebuilt every 6 closed 4h bars (24h) or on `POST /api/universe/refresh`,
+- The universe is global, not per bot. It is rebuilt twice a day (00:00 and 11:45 UTC) or on `POST /api/universe/refresh`,
   and its maximum size lives in `meta.universe_max_assets` (API-editable, default 50).
-- Between scans the worker only fetches the 4h candle tails for the selected symbols; a delisted / non-trading symbol is
+- Between scans the worker only fetches the 1h candle tails for the selected symbols; a delisted / non-trading symbol is
   deselected by the next scan (never a symbol with an open position).
 - Referenced-but-not-pulled symbols keep their stored candles; on resume the worker fetches forward from the newest
   stored candle (or the latest 1000 if the gap is > 990 bars), so series stay contiguous.
@@ -68,9 +69,13 @@ everything it owns. `notifications` is a transient outbox.
 - Spot key with *Reading* + *Spot trading*, no withdrawals, IP whitelist.
 - **Resting stop on the exchange** (`STOP_LOSS`, `STOP_LOSS_LIMIT` fallback) at `max(hardStop, trailStop − 0.75 ATR)`.
   The monitor reconciles fills/cancels, recreates a missing order and keeps a market-sell backstop.
-- **Optional stop-to-breakeven** (`bots.breakeven`): after `maxUnrealizedR >= 0.5`, the engine floors both `stop` and
-  `restingStop` at `breakevenPrice(pos) + 0.15 ATR`. The floor is a ratchet, so the exchange order is replaced and the
-  stop continues to trail up normally once the trail is above the floor. Existing bots default to off (v8 migration).
+- **Optional stop-to-breakeven** (`bots.breakeven`): without a take-profit, after `maxUnrealizedR >= 0.5`; with one,
+  at 50% of the distance to the TP. The engine then floors both `stop` and `restingStop` at
+  `breakevenPrice(pos) + 0.15 ATR`. The floor is a ratchet, so the exchange order is replaced and the stop continues to
+  trail up normally once the trail is above the floor. Existing bots default to off (v8 migration).
+- **Per-bot cooldown override** (`bots.no_cooldown`, v12): when on, `closePosition` leaves the cooldown at 0 and the
+  scan ignores an existing counter, so the next signal can enter immediately. Drawdown pause, rolling-loss cap and
+  strategy degradation are unaffected; the dashboard shows the toggle in the create/edit dialog.
 - Capital ledger invariant: `Σ bot cash ≤ free USDT` at all times; every allocation increase is checked against a fresh
   balance and inserted synchronously (no await between check and write). Inactive bots keep their cash reserved.
   Fail closed when the balance is unreadable.
@@ -83,6 +88,8 @@ everything it owns. `notifications` is a transient outbox.
 ## Product semantics
 - **One slot per bot**: when flat the bot scans its whole tracked set each bar and the best score wins; while a
   position or pending order exists nothing else is evaluated.
+- **Score threshold**: each regime has its own minimum (BULL 0.45 / NEUTRAL 0.60 / BEAR 0.80). There is no runtime
+  override: the regime table is the only source.
 - **Regime** uses the symbols the bot can see on the bar. It needs ≥ 4 `dataOk` symbols and `BTCUSDT` among them, else
   the state is kept (initially NEUTRAL). While in a trade only the held asset is visible → regime frozen.
 - **Bar completeness**: a bar is evaluated when all tracked symbols have it, or `BAR_GRACE_MS` (10 min) after it closed.
@@ -102,9 +109,9 @@ Kinds: `buy`, `sell`, `entry_queued`, `exit_queued`, `tighten`, `blocked`, `dail
 carries `Strategy: Donchian (A)`.
 - **Blocked** reasons: `score_below_min`, `strategy_degraded`, `cost_gate`, `slot_taken`,
   `min_notional`, `drawdown_pause`, `cooldown`, `rolling_loss_cap`, `entry_expired`, `capital_guard`, `exec_failed`.
-  One message per bar per bot; each (symbol, strategy, reason) is alerted at most once per 6 bars; all occurrences are
+  One message per bar per bot; each (symbol, strategy, reason) is alerted at most once per 24 bars (24h); all occurrences are
   counted for the daily summary.
-- **Daily summary** after the 20:00 UTC bar (6th candle of the day): `buildDailySummary` uses `BotState.day`
+- **Daily summary** after the 23:00 UTC bar (24th candle of the day, `isDayEndBar`): `buildDailySummary` uses `BotState.day`
   (actions, signals, blocked counts), bot status, 24h stats from the stored candles, and the global universe-filter
   funnel (symbols → eligible → volume → history, selected/cap, last scan). The full asset list is on the dashboard.
   Reset after each day end.
@@ -121,7 +128,7 @@ carries `Strategy: Donchian (A)`.
       00:00 and 11:45 UTC.
 - [x] Manual asset selection removed (API, validation, dashboard); bots follow the universe, a held symbol is kept.
 - [x] REST optimisation: weight limiter, request spacing, 429/418 handling, batched market calls, volume pre-filter,
-      and only 452 klines per surviving candidate.
+      and a single 722-bar 1h kline request per surviving candidate.
 - [x] Spot execution with exchange-side stop-loss orders (`STOP_LOSS` / `STOP_LOSS_LIMIT`), fill reconciliation and a
       market-sell backstop; Convert removed.
 - [x] Schema v5 + v4 → v5 migration (paper tables); README / AGENT / schema.sql / openapi.yml updated.
@@ -136,7 +143,9 @@ carries `Strategy: Donchian (A)`.
       entries; the order is findable by its client id. A `reconcile` pass should adopt or unwind it.
 - [ ] Withdraw / unrelated balances: the ledger counts the *whole* free USDT of the account.
 - [ ] Score / regime thresholds are uncalibrated phase-1 guesses (spec §16); run ablations.
-- [ ] Consider a websocket ticker if stop slippage between `STOP_POLL_SECONDS` checks matters.
+- [ ] Wire the 1s feed/trail into stop management (Phase 4 of `bot/TRAIL_PLAN.md`): the modules are built,
+      the engine still owns the classic 15s/REST stop. Keep the websocket for stop slippage between
+      `STOP_POLL_SECONDS` checks.
 - [ ] Dashboard: pagination for very long transaction logs; per-bot candle/feature inspector; an events view
       (`GET /api/bots/:id/events` already serves it).
 - [ ] Optional: per-bot Telegram toggles, token rotation endpoint.

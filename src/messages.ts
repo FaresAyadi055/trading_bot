@@ -1,6 +1,7 @@
 // Telegram message composition (plain text, no parse mode). Every message names the bot and, for trading
 // actions, the strategy used: Donchian (A).
 import { STRATEGY_NAME, type Strat } from './params'
+import { BAR_LABEL } from './time'
 import type { Blocked } from './strategy'
 import type { BotRow } from './types'
 
@@ -14,13 +15,13 @@ export const barLabel = (t: number) => new Date(t).toISOString().slice(0, 16).re
 export const head = (icon: string, title: string, b: Pick<BotRow, 'id' | 'name'>) => `${icon} ${title} | bot ${b.id} (${b.name})`
 
 export const msgEntryQueued = (b: BotRow, symbol: string, s: Strat, score: number, regime: string, rank: string, t: number) =>
-  `${head('📥', 'ENTRY SIGNAL', b)}\n${symbol} · strategy ${strat(s)} · score ${fmt(score)}\nFills at the next 4h open · regime ${regime}\n${rank}\nDecision bar ${barLabel(t)}`
+  `${head('📥', 'ENTRY SIGNAL', b)}\n${symbol} · strategy ${strat(s)} · score ${fmt(score)}\nFills at the next ${BAR_LABEL} open · regime ${regime}\n${rank}\nDecision bar ${barLabel(t)}`
 
 export const msgBuy = (b: BotRow, symbol: string, s: Strat, price: number, qty: number, notional: number, stop: number, hard: number, cash: number, t: number) =>
   `${head('🟢', 'BUY', b)}\n${symbol} @ ${px(price)} · qty ${fmt(qty, 6)} · ${fmt(notional)} USDT\nStrategy: ${strat(s)}\nInitial stop ${px(stop)} · resting hard stop ${px(hard)} · cash left ${fmt(cash)}\nBar ${barLabel(t)}`
 
 export const msgExitQueued = (b: BotRow, symbol: string, s: Strat, reason: string, t: number) =>
-  `${head('🟠', 'EXIT SIGNAL', b)}\n${symbol} · strategy ${strat(s)} · ${reason}\nPosition closes at the next 4h open\nDecision bar ${barLabel(t)}`
+  `${head('🟠', 'EXIT SIGNAL', b)}\n${symbol} · strategy ${strat(s)} · ${reason}\nPosition closes at the next ${BAR_LABEL} open\nDecision bar ${barLabel(t)}`
 
 export const msgSell = (b: BotRow, symbol: string, s: Strat, price: number, qty: number, pnl: number, pct: number, r: number, reason: string, cash: number, t: number) =>
   `${head('🔴', 'SELL', b)}\n${symbol} @ ${px(price)} · qty ${fmt(qty, 6)}\nStrategy: ${strat(s)} · exit ${reason}\nP/L: ${sgn(pnl)} USDT (${sgn(pct)}%) · ${sgn(r)} R · cash ${fmt(cash)}\nBar ${barLabel(t)}`

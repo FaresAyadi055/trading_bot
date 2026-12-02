@@ -1,4 +1,4 @@
--- LOCKED DATABASE SCHEMA (version 10) -- bun:sqlite
+-- LOCKED DATABASE SCHEMA (version 12) -- bun:sqlite
 -- Applied idempotently at startup (src/schema.ts). Do not change without a migration (src/migrate.ts).
 -- v1 -> v2 (strategy rewrite: Donchian + VCEB spec, any Binance USDT asset):
 --   + bot_state       one account/position/regime state row per bot (replaces bot_asset_state)
@@ -21,6 +21,10 @@
 --   - bots.all_in     every bot commits its whole cash allocation; the capital allocation is the risk budget
 -- v9 -> v10 (universe filter v2):
 --   ~ universe_max_assets default 50 -> 60; the filter adds a 30-day median daily volume floor and runs twice a day
+-- v10 -> v11 (timeframe 4h -> 1h):
+--   ~ candles / symbol_features are cleared (4h data), bar indices in bot_state are multiplied by 4, the universe is rescanned
+-- v11 -> v12 (cooldown override):
+--   + bots.no_cooldown  1 = no post-exit cooldown (new entries are not blocked after a stop / loss)
 --   meta keys used: worker_last_cycle, last_processed_at, worker_error, schema_version,
 --   universe_max_assets, universe_updated_at, universe_updated_bar, universe_slot, universe_total_symbols,
 --   universe_eligible_symbols, universe_progress, universe_error.
@@ -40,7 +44,7 @@ CREATE TABLE IF NOT EXISTS meta (
 -- Only symbols that at least one active bot may trade are ever fetched; a symbol nobody references is purged.
 CREATE TABLE IF NOT EXISTS candles (
   symbol    TEXT    NOT NULL,           -- any Binance spot USDT pair, e.g. BTCUSDT, PEPEUSDT
-  open_time INTEGER NOT NULL,           -- ms epoch, UTC 4h grid
+  open_time INTEGER NOT NULL,           -- ms epoch, UTC 1h grid
   open      REAL    NOT NULL,
   high      REAL    NOT NULL,
   low       REAL    NOT NULL,
@@ -66,6 +70,7 @@ CREATE TABLE IF NOT EXISTS bots (
   cash            REAL    NOT NULL,     -- free USDT
   tp_pct          REAL,                       -- optional take-profit threshold in % of entry capital (NULL/0 = off)
   breakeven       INTEGER NOT NULL DEFAULT 0, -- 1 = floor both stops at net breakeven after 0.5R of unrealized profit
+  no_cooldown     INTEGER NOT NULL DEFAULT 0, -- 1 = skip the post-exit cooldown (entries are not blocked after a loss)
   status          TEXT    NOT NULL CHECK (status IN ('active','inactive')),
   pending_action  TEXT,                 -- JSON array of actions waiting for the trade to exit
   created_at      INTEGER NOT NULL,
@@ -156,4 +161,4 @@ CREATE TABLE IF NOT EXISTS paper_orders (
   created_at INTEGER NOT NULL
 ) WITHOUT ROWID;
 
-INSERT OR IGNORE INTO meta (key, value) VALUES ('schema_version', '10');
+INSERT OR IGNORE INTO meta (key, value) VALUES ('schema_version', '12');

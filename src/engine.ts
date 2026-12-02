@@ -1,7 +1,7 @@
 // Per-bar bot engine: BOT_SPEC §9.1 pipeline, implemented as a pure function over (bot, state, rows).
 //   1 features -> 2 regime -> 3 pause expiry / cooldown -> 4 pending order at the bar open
 //   -> 5 manage the position -> 6 scan for entries -> 7 bookkeeping
-import { barIndex } from './time'
+import { BARS_PER_DAY, barIndex } from './time'
 import type { Row } from './features'
 import * as M from './messages'
 import { BEAR, P, slipFor, type Strat } from './params'
@@ -9,7 +9,7 @@ import { crossSection, effectiveMinScore, evaluateSymbol, rankCmp, regimeName, r
 import type { BotRow, BotState, DayLog, Fx, Position } from './types'
 
 const DAY_LINES_MAX = 40
-const BLOCK_DEDUPE_BARS = 6 // the same (symbol, strategy, reason) alert is repeated at most once per 24h
+const BLOCK_DEDUPE_BARS = BARS_PER_DAY // the same (symbol, strategy, reason) alert is repeated at most once per 24h
 
 export const newDay = (startBar: number): DayLog => ({ startBar, lines: [], signals: { A: 0 }, blocked: {}, trades: 0, pnl: 0 })
 export function newBotState(cash: number, startBar = 0): BotState {
@@ -23,7 +23,9 @@ const inc = (o: Record<string, number>, k: string, n = 1) => { o[k] = (o[k] ?? 0
 const hhmm = (t: number) => new Date(t).toISOString().slice(11, 16)
 
 /** `live`: the engine only DECIDES (pending orders / exitNow); src/live.ts places the real order and books the actual fill. */
-export interface StepOpts { now: number; fresh: boolean; live?: boolean }
+export interface StepOpts {
+  now: number; fresh: boolean; live?: boolean
+}
 /** An executed order as reported by the exchange layer. */
 export interface RealFill { qty: number; usdt: number; feeUsdt: number; orderRef: string }
 const note = (fx: Fx, o: StepOpts, always: boolean, kind: string, text: string, strategy?: string) => { if (always || o.fresh) fx.notes.push({ kind, strategy: strategy ?? null, text }) }
@@ -63,7 +65,7 @@ export function closePosition(bot: BotRow, st: BotState, fx: Fx, o: StepOpts, ba
   inc(st.counters, 'trades'); inc(st.counters, `exit_${reason}`)
 
   st.consecutiveLosses = r < 0 ? st.consecutiveLosses + 1 : 0
-  st.cooldown = cooldownBars(reason, st.consecutiveLosses)
+  st.cooldown = bot.no_cooldown ? 0 : cooldownBars(reason, st.consecutiveLosses)
   const hist = st.rHistory[pos.strategy]
   hist.push(r)
   while (hist.length > P.degradeWindow) hist.shift()
@@ -91,23 +93,54 @@ const rejectEntry = (bot: BotRow, st: BotState, fx: Fx, o: StepOpts, t: number, 
 export { rejectEntry }
 
 /**
+ * Unit profit at the take-profit, as a fraction of the fill price, and the stop-slippage stress that has to fit
+ * inside it. `profitFrac` matches `takeProfitPrice()`: the target is `notional * (1 + pct/100)` net of the exit
+ * fee/slippage, and the entry fee leaves fewer units, so the net profit is `pct% / (1 - fee)` per unit. Without a
+ * take-profit `profitFrac` is Infinity, so the standard ATR stops apply untouched.
+ */
+function tpRiskBudget(bot: BotRow, slip: number): { profitFrac: number; stressFrac: number } {
+  const stressFrac = slip * P.stopSlipMult
+  if (!(bot.tp_pct && bot.tp_pct > 0)) return { profitFrac: Infinity, stressFrac }
+  return { profitFrac: (bot.tp_pct / 100) / (1 - P.fee), stressFrac }
+}
+
+/**
+ * Stop levels for an entry. Without a take-profit: the standard 3.0 ATR initial / 3.5 ATR hard stops.
+ * With one: both are tightened so the worst-case loss (hard-stop distance + the 5x stop-slippage stress)
+ * never exceeds the TP's net unit profit — a minimum 1:1 reward/risk. The cost gate is NOT re-applied here:
+ * it always measures the standard 3.5 ATR stop, so the TP choice cannot loosen the gate (it can only shrink
+ * the real risk, and with it the realized R multiple).
+ */
+function entryStops(bot: BotRow, pend: NonNullable<BotState['pending']>, fill: number):
+  { ok: true; stop: number; hard: number; stopDist: number } | { ok: false; why: string } {
+  const slip = pend.slip ?? P.slip.mid
+  const atr = pend.atr!
+  const { profitFrac, stressFrac } = tpRiskBudget(bot, slip)
+  // The 5x stop-slippage stress is part of the risk, so reserve it before sizing the stop.
+  const room = (profitFrac - stressFrac) * fill
+  if (profitFrac !== Infinity && !(room > 0)) return { ok: false, why: 'take-profit too close to cover the stop slippage' }
+  const slipStress = fill * stressFrac
+  const atrHard = P.A.hardStopAtr * atr
+  const hardDist = Math.min(atrHard, room)           // the actual risk distance
+  const stopDist = hardDist + slipStress
+  const initialDist = Math.min(P.A.stopAtr * atr, hardDist) // R / trail floor
+  if (!(stopDist > 0) || !(initialDist > 0)) return { ok: false, why: 'bad stop distance' }
+  return { ok: true, stop: fill - initialDist, hard: fill - hardDist, stopDist }
+}
+
+/**
  * Position size and stop levels for a pending entry at reference fill price `fill` (spec §9.2).
  * Every bot commits its whole cash allocation: the allocation is the risk budget, and the stop distance
  * (hard stop + stop slippage) turns it into the worst-case loss the position can actually take.
  */
 export function sizeEntry(bot: BotRow, pend: NonNullable<BotState['pending']>, fill: number):
   { ok: true; notional: number; stop: number; hard: number; stopDist: number } | { ok: false; why: string } {
-  const slip = pend.slip ?? P.slip.mid
   if (!(bot.cash > 0)) return { ok: false, why: 'no cash' }
-  // Stop levels are identical for every bot: 3 ATR initial / 3.5 ATR hard.
-  const atr = pend.atr!
-  const stop = fill - P.A.stopAtr * atr
-  const hard = fill - P.A.hardStopAtr * atr
-  const stopDist = (fill - hard) + fill * slip * P.stopSlipMult
-  if (!(stopDist > 0)) return { ok: false, why: 'bad stop distance' }
+  const z = entryStops(bot, pend, fill)
+  if (!z.ok) return z
   const notional = bot.cash
   if (!(notional >= P.minNotional)) return { ok: false, why: `notional ${notional.toFixed(2)} USDT below the ${P.minNotional} USDT minimum` }
-  return { ok: true, notional, stop, hard, stopDist }
+  return { ok: true, notional, stop: z.stop, hard: z.hard, stopDist: z.stopDist }
 }
 
 /**
@@ -168,10 +201,13 @@ export function applyLiveEntry(bot: BotRow, st: BotState, fx: Fx, o: StepOpts, t
   const pend = st.pending!
   st.pending = null
   const fill = real.usdt / real.qty
-  const stop = fill - P.A.stopAtr * pend.atr!
-  const hard = fill - P.A.hardStopAtr * pend.atr!
   const slip = pend.slip ?? P.slip.mid
-  const stopDist = (fill - hard) + fill * slip * P.stopSlipMult
+  // Same capped stops as the simulated path. The pre-buy sizeEntry() check already ran at the reference price;
+  // the cost gate is a pre-trade filter on the standard ATR stop and is not involved here.
+  const z = entryStops(bot, pend, fill)
+  const stop = z.ok ? z.stop : fill - P.A.stopAtr * pend.atr!
+  const hard = z.ok ? z.hard : fill - P.A.hardStopAtr * pend.atr!
+  const stopDist = z.ok ? z.stopDist : (fill - hard) + fill * slip * P.stopSlipMult
   openPosition(bot, st, fx, o, t, pend, { fill, notional: real.usdt, qty: real.qty, fee: real.feeUsdt, stop, hard, stopDist, high: fill, close: fill, slip, orderRef: real.orderRef })
 }
 
@@ -211,10 +247,13 @@ function manage(bot: BotRow, st: BotState, fx: Fx, o: StepOpts, i: number, t: nu
   const rHigh = (pos.highestHigh - pos.entryFill) / (pos.entryFill - pos.initialStop)
   if (Number.isFinite(rHigh)) pos.maxUnrealizedR = Math.max(pos.maxUnrealizedR, rHigh)
 
-  // Optional stop-to-breakeven: after `atR` R of unrealized profit, neither stop may sit below net breakeven.
+  // Optional stop-to-breakeven: with a take-profit the arm is `tpArmFraction` of the way to it, so the stop is
+  // protected before the target; without one it stays `atR` of unrealized R, measured on the initial-stop distance.
   // Flooring the resting stop too is what makes it intrabar protection; once the trail climbs above
   // breakeven + the ATR buffer, the normal `stop - 0.75 ATR` rule takes over and the stop trails up.
-  const beArmed = bot.breakeven && pos.maxUnrealizedR >= P.A.breakeven.atR
+  const beArmed = bot.breakeven && (tp != null
+    ? pos.highestHigh >= pos.entryFill + P.A.breakeven.tpArmFraction * (tp - pos.entryFill)
+    : pos.maxUnrealizedR >= P.A.breakeven.atR)
   const be = beArmed ? breakevenPrice(pos) + P.A.breakeven.bufferAtr * atr : null
 
   const trail = pos.highestClose - P.A.trailAtr * atr
@@ -244,7 +283,7 @@ function manage(bot: BotRow, st: BotState, fx: Fx, o: StepOpts, i: number, t: nu
     const rs = c - P.regime.tightenAtrMult * atr
     if (Number.isFinite(rs) && rs > pos.stop) pos.stop = rs
   }
-  // 4. stagnation: free the slot if the trade never reached +1R by bar 36
+  // 4. stagnation: free the slot if the trade never reached +1R by bar P.A.stagnationBars
   if (pos.barsHeld >= P.A.stagnationBars && pos.maxUnrealizedR < P.A.stagnationMinR) {
     closePosition(bot, st, fx, o, i, t, c * (1 - pos.slip), 'STAGNATION')
     return
@@ -315,7 +354,7 @@ function scan(bot: BotRow, st: BotState, rows: Map<string, Row>, live: Row[], i:
   const degraded = { A: st.frozenUntil.A > i }
   const block: BlockReason | null =
     st.pauseUntil != null ? 'drawdown_pause'
-      : st.cooldown > 0 ? 'cooldown'
+      : st.cooldown > 0 && !bot.no_cooldown ? 'cooldown'
         : weekR <= P.lossFloorR ? 'rolling_loss_cap'
           : degraded.A ? 'strategy_degraded' : null
   const reg = P.regime.table[st.regime.state]!

@@ -192,8 +192,8 @@ const CSP = [
   "script-src 'self' 'unsafe-inline'",
   "style-src 'self' 'unsafe-inline'",
   "img-src 'self' data:",
-  // The dashboard talks to Binance directly for prices / the asset list.
-  "connect-src 'self' https://api.binance.com https://*.binance.com https://*.binance.vision http://localhost:* http://127.0.0.1:*",
+  // The dashboard talks to Binance directly for live prices (https REST + the price websocket).
+  "connect-src 'self' https://api.binance.com https://*.binance.com https://*.binance.vision wss://api.binance.com wss://*.binance.com wss://*.binance.vision ws://localhost:* ws://127.0.0.1:* http://localhost:* http://127.0.0.1:*",
   "frame-ancestors 'none'",
   "base-uri 'none'",
   "form-action 'self'",
