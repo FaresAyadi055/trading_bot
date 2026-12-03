@@ -38,6 +38,13 @@ dialog{max-width:520px}
 .bar .a{background:var(--acc)}.bar .p{background:var(--up)}.bar .over{background:var(--dn)}
 .alert{border:1px solid var(--dn);color:var(--dn);border-radius:8px;padding:8px 10px;margin-top:8px;font-size:13px}
 .legend{display:flex;gap:14px;flex-wrap:wrap;font-size:12px;color:var(--mut)}.legend b{display:inline-block;width:10px;height:10px;border-radius:3px;margin-right:4px;vertical-align:-1px}
+input[type=range]{-webkit-appearance:none;appearance:none;height:34px;padding:0;border:0;background:transparent;touch-action:pan-y}
+input[type=range]::-webkit-slider-runnable-track{height:8px;border-radius:99px;background:var(--line)}
+input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;appearance:none;width:28px;height:28px;margin-top:-10px;border-radius:50%;background:var(--acc);border:2px solid var(--card);box-shadow:0 1px 5px #0005;cursor:pointer}
+input[type=range]::-moz-range-track{height:8px;border-radius:99px;background:var(--line)}
+input[type=range]::-moz-range-thumb{width:26px;height:26px;border-radius:50%;background:var(--acc);border:2px solid var(--card);box-shadow:0 1px 5px #0005;cursor:pointer}
+input[type=range]:focus-visible{outline:2px solid var(--acc);outline-offset:4px}
+@media (pointer:coarse){input[type=range]{height:44px}input[type=range]::-webkit-slider-thumb{width:34px;height:34px;margin-top:-13px}input[type=range]::-moz-range-thumb{width:32px;height:32px}}
 </style>
 </head>
 <body>
@@ -278,6 +285,25 @@ function modal(html,onOk,okText='Save',after){
   dlg.showModal();if(after)after();
   dlg.querySelector('#ok').onclick=async(e)=>{e.preventDefault();try{await onOk();dlg.close();refresh()}catch(x){dlg.querySelector('#merr').textContent=x.message}};
 }
+// Keep the range slider and its numeric twin in sync; the number field makes fine values easy to enter on mobile.
+function wireTakeProfit(dlg, base, baseLabel){
+  const tp=dlg.querySelector('#tp'), tpn=dlg.querySelector('#tpn'), cap=dlg.querySelector('#c');
+  if(!tp||!tpn)return;
+  const render=()=>{
+    const pct=+tp.value, b=base();
+    dlg.querySelector('#tpval').textContent=pct?`+${pct}%`:'off';
+    dlg.querySelector('#tppnl').textContent=pct?`+${fmt(b*pct/100)} USDT`:'–';
+    dlg.querySelector('#tpeq').textContent=pct?fmt(b*(1+pct/100))+' USDT':'–';
+    const lb=dlg.querySelector('#tpbase'); if(lb&&baseLabel)lb.textContent=baseLabel();
+    if(document.activeElement!==tpn)tpn.value=String(pct);
+  };
+  tp.oninput=()=>{tpn.value=tp.value;render()};
+  tpn.oninput=()=>{const n=Number(tpn.value);if(Number.isFinite(n)){tp.value=String(Math.min(200,Math.max(0,n)));render()}};
+  tpn.onchange=()=>{let n=Number(tpn.value);if(!Number.isFinite(n))n=0;n=Math.min(200,Math.max(0,n));tpn.value=String(n);tp.value=String(n);render()};
+  tpn.onkeydown=(e)=>{if(e.key==='Enter'){e.preventDefault();tpn.blur()}}; // Enter must not close the dialog before Save
+  if(cap)cap.oninput=render;
+  render();
+}
 async function download(id){
   const r=await fetch('/api/bots/'+id+'/export',{credentials:'same-origin'});
   const url=URL.createObjectURL(await r.blob());const a=document.createElement('a');a.href=url;a.download='bot-'+id+'.json';a.click();URL.revokeObjectURL(url);
@@ -300,19 +326,11 @@ document.addEventListener('click',async(e)=>{
         </div>
         <label style="margin-top:8px">Take-profit threshold — <span id="tpval">off</span></label>
         <input id="tp" type="range" min="0" max="200" step="0.5" value="0" style="width:100%">
+        <div class="row" style="gap:6px"><input id="tpn" type="number" min="0" max="200" step="0.5" inputmode="decimal" value="0" style="width:96px" aria-label="Take-profit percent"><span class="mut">%</span><span class="mut" style="font-size:12px">Type a value for precise control.</span></div>
         <div class="mut" style="font-size:12px">Auto-exits when the position reaches this PnL. 0 = disabled. Base: current capital.</div>
       </div>`,
       ()=>api('POST','/bots',{name:dlg.querySelector('#n').value||undefined,capital:+dlg.querySelector('#c').value,takeProfitPct:+dlg.querySelector('#tp').value,breakeven:dlg.querySelector('#be').checked,noCooldown:dlg.querySelector('#nc').checked}),'Create',
-      ()=>{
-        const tp=dlg.querySelector('#tp'),cap=dlg.querySelector('#c');
-        const sync=()=>{
-          const pct=+tp.value,base=Math.max(0,+cap.value||0);
-          dlg.querySelector('#tpval').textContent=pct?`+${pct}%`:'off';
-          dlg.querySelector('#tppnl').textContent=pct?`+${fmt(base*pct/100)} USDT`:'–';
-          dlg.querySelector('#tpeq').textContent=pct?fmt(base*(1+pct/100))+' USDT':'–';
-        };
-        tp.oninput=sync;cap.oninput=sync;sync();
-      });
+      ()=>wireTakeProfit(dlg, () => Math.max(0, +dlg.querySelector('#c').value||0)));
     else if(act==='activate'){await api('POST','/bots/'+id+'/activate');refresh()}
     else if(act==='deactivate')modal(`<h3 style="margin-top:0">Deactivate ${esc(b.name)}</h3><label>When</label><select id="w" style="width:100%"><option value="after_exit">After the current trade exits${b.position?'':' (flat → immediate)'}</option><option value="now">Now (closes any open position at market)</option></select>`,
       ()=>api('POST','/bots/'+id+'/deactivate',{when:dlg.querySelector('#w').value}),'Deactivate');
@@ -328,22 +346,15 @@ document.addEventListener('click',async(e)=>{
         </div>
         <label style="margin-top:8px">Take-profit threshold — <span id="tpval">off</span></label>
         <input id="tp" type="range" min="0" max="200" step="0.5" value="${Math.round((b.takeProfitPct||0)*2)/2}" style="width:100%">
+        <div class="row" style="gap:6px"><input id="tpn" type="number" min="0" max="200" step="0.5" inputmode="decimal" value="${Math.round((b.takeProfitPct||0)*2)/2}" style="width:96px" aria-label="Take-profit percent"><span class="mut">%</span><span class="mut" style="font-size:12px">Type a value for precise control.</span></div>
         <div class="mut" style="font-size:12px">Auto-exits when the position reaches this PnL (applies to an open trade too). 0 = disabled. Base: <span id="tpbase">current cash</span>.</div>
       </div>`,
       ()=>{const body={name:dlg.querySelector('#n').value};const c=+dlg.querySelector('#c').value;if(c!==b.initialCapital)body.capital=c;body.breakeven=dlg.querySelector('#be').checked;body.noCooldown=dlg.querySelector('#nc').checked;body.takeProfitPct=+dlg.querySelector('#tp').value;return api('PATCH','/bots/'+id,body)},'Save',
-      ()=>{
-        const tp=dlg.querySelector('#tp'),cap=dlg.querySelector('#c');
-        if(!tp)return;
-        const sync=()=>{
-          const pct=+tp.value;
-          const base=b.position?b.position.notional:Math.max(0,b.cash+(+cap.value||0)-b.initialCapital);
-          dlg.querySelector('#tpval').textContent=pct?`+${pct}%`:'off';
-          dlg.querySelector('#tppnl').textContent=pct?`+${fmt(base*pct/100)} USDT`:'–';
-          dlg.querySelector('#tpeq').textContent=pct?fmt(base*(1+pct/100))+' USDT':'–';
-          dlg.querySelector('#tpbase').textContent=b.position?'entry capital':'current cash';
-        };
-        tp.oninput=sync;cap.oninput=sync;sync();
-      });
+      ()=>wireTakeProfit(
+        dlg,
+        () => b.position ? b.position.notional : Math.max(0, b.cash + (+dlg.querySelector('#c').value||0) - b.initialCapital),
+        () => b.position ? 'entry capital' : 'current cash',
+      ));
     else if(act==='delete')modal(`<h3 style="margin-top:0">Delete ${esc(b.name)}?</h3><p class="mut">All of its data (portfolio, logs, state) is removed permanently.</p><label>When</label><select id="w" style="width:100%"><option value="after_exit">After the current trade exits</option><option value="now">Now</option></select>`,
       ()=>api('DELETE','/bots/'+id+'?when='+dlg.querySelector('#w').value),'Delete');
     else if(act==='capital-refresh'){capital=await api('GET','/capital?fresh=1');render()}
