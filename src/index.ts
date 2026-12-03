@@ -14,7 +14,6 @@ import { getExchange, addPaperCapital } from './exchange'
 import { startTunnel, stopTunnel, tunnelStatus } from './tunnel'
 import { fetchFree, resetCapitalCache, snapshot } from './capital'
 import { closeBotNow, executeAll, monitorTick } from './live'
-import { startTrailService, stopTrailService, syncFeeds, trailService } from './trail_service'
 import * as M from './messages'
 import { skipStaleBars } from './runner'
 import { HttpError, parseCreate, parseUniverseConfig, parseUpdate, parseWhen } from './validate'
@@ -135,10 +134,9 @@ function startWorker() {
       if (m.ok) db.query('DELETE FROM meta WHERE key=?').run('worker_error') // a clean cycle supersedes any stale error
       try { processAll() } catch (err) { console.error('[processAll]', err) }
       refreshUniverse()
-      syncFeeds() // a newly queued dynamic entry needs its 1s feed warmed before executeAll
       syncWorker() // a bot that entered / exited a trade changes which assets must be pulled
       void flushNotifications()
-      if (rt.live) void executeAll().catch((err) => console.error('[executeAll]', err)).finally(() => { syncWorker(); syncFeeds(); void flushNotifications() }) // real orders for the decisions just made
+      if (rt.live) void executeAll().catch((err) => console.error('[executeAll]', err)).finally(() => { syncWorker(); void flushNotifications() }) // real orders for the decisions just made
     }
   }
   globalThis.__tbWorker = w
@@ -192,7 +190,6 @@ app.get('/api/status', (c) => {
     strategies: STRATEGY_NAME, regimeAnchor: P.regimeAnchor, binanceBase: config.dataBase, binanceWs: config.binanceWs, executionBase: config.executionBase, mode: config.mode, exchange: getExchange().name, live: rt.live,
     auth: c.get('auth'), secure: isSecureRequest(c),
     universe: { selected: uni.selected.length, max: uni.maxAssets, candidates: uni.candidates, updatedAt: uni.updatedAt, updatedBar: uni.updatedBar, progress: getMeta('universe_progress'), error: getMeta('universe_error') },
-    feed: trailService()?.status() ?? { symbols: [] },
     symbolsTracked: tracked, symbolsPulled: pulled, symbolsPaused: tracked.filter((s) => !pulled.includes(s)),
     workerLastCycle: Number(getMeta('worker_last_cycle') ?? 0) || null, workerError: getMeta('worker_error'),
     lastProcessedAt: Number(getMeta('last_processed_at') ?? 0) || null, candles: last, telegram: !!(config.telegramToken && config.telegramChatId),
@@ -201,7 +198,6 @@ app.get('/api/status', (c) => {
   })
 })
 app.get('/api/universe', (c) => c.json(universeStatus()))
-app.get('/api/feed', (c) => c.json(trailService()?.status() ?? { symbols: [] }))
 app.put('/api/universe/config', async (c) => {
   const { maxAssets } = parseUniverseConfig(await body(c))
   const max = setUniverseMax(maxAssets)
@@ -235,7 +231,6 @@ app.post('/api/bots', async (c) => {
   const free = rt.live ? await freeOrFail() : undefined // fresh balance, then check + insert synchronously: bots can never over-allocate
   const bot = createBot(input, free)
   syncWorker()
-  syncFeeds()
   return c.json(botView(bot), 201)
 })
 app.get('/api/bots/:id', (c) => c.json(botView(need(c.req.param('id')))))
@@ -247,20 +242,19 @@ app.patch('/api/bots/:id', async (c) => {
   const b = updateBot(id, input, free)
   gcMarketData()
   syncWorker()
-  syncFeeds()
   return c.json(botView(b))
 })
 app.delete('/api/bots/:id', async (c) => {
   const when = parseWhen(c.req.query('when'))
   if (rt.live && when === 'now') await closeBotNow(c.req.param('id'))
   const r = deleteBot(c.req.param('id'), when)
-  if (r === 'deleted') { gcMarketData(); syncWorker(); syncFeeds(); void flushNotifications() }
+  if (r === 'deleted') { gcMarketData(); syncWorker(); void flushNotifications() }
   return c.json({ result: r }, r === 'deleted' ? 200 : 202)
 })
 app.post('/api/bots/:id/activate', async (c) => {
   const id = c.req.param('id')
   const free = rt.live && need(id).status === 'inactive' ? await freeOrFail() : undefined
-  const b = activate(id, free); syncWorker(); syncFeeds(); void flushNotifications(); return c.json(botView(b))
+  const b = activate(id, free); syncWorker(); void flushNotifications(); return c.json(botView(b))
 })
 app.post('/api/bots/:id/deactivate', async (c) => {
   const when = parseWhen(await body(c))
@@ -268,7 +262,6 @@ app.post('/api/bots/:id/deactivate', async (c) => {
   const b = deactivate(c.req.param('id'), when)
   gcMarketData()
   syncWorker()
-  syncFeeds()
   void flushNotifications()
   return c.json(botView(b))
 })
@@ -293,7 +286,6 @@ function shutdown() {
   if (shuttingDown) return
   shuttingDown = true
   try {
-    try { stopTrailService() } catch (e) { console.error('[shutdown] feed', e) }
     try { stopTunnel() } catch (e) { console.error('[shutdown] tunnel', e) }
     globalThis.__tbWorker?.terminate()
   } finally { process.exit(0) }
@@ -305,7 +297,6 @@ if (!process.env.NO_WORKER) {
   // heartbeat; failures surface only through real requests (worker errors / order failures).
   for (const b of listBots()) if (b.status === 'active') skipStaleBars(b.id)
   syncUniverseToBots()
-  startTrailService() // restore the 1s feeds of dynamic positions/pending entries before the worker starts
   startWorker()
   process.once('SIGINT', shutdown)
   process.once('SIGTERM', shutdown)
@@ -314,8 +305,8 @@ if (!process.env.NO_WORKER) {
   // slot that fails stays due, so this also acts as the retry loop.
   setInterval(() => { try { refreshUniverse() } catch (e) { console.error('[universe]', e) } }, UNIVERSE_TICK_MS)
   void flushNotifications()
-  setInterval(() => void monitorTick().then(() => { syncFeeds(); return flushNotifications() }).catch((e) => console.error('[monitor]', e)), config.stopPollMs)
-  void executeAll().catch((e) => console.error('[executeAll]', e)).finally(() => { syncFeeds(); void flushNotifications() })
+  setInterval(() => void monitorTick().then(() => flushNotifications()).catch((e) => console.error('[monitor]', e)), config.stopPollMs)
+  void executeAll().catch((e) => console.error('[executeAll]', e)).finally(() => void flushNotifications())
   console.log(`[boot] MODE=${config.mode} exchange=${getExchange().name} execution=${config.executionBase} data=${config.dataBase} url=${config.baseUrl}`)
 }
 

@@ -1,9 +1,9 @@
 openapi: 3.0.3
 info:
   title: Trading bot API
-  version: 5.0.0
+  version: 6.0.0
   description: |
-    Binance spot trading bot manager (1h strategy candles; 1s websocket for dynamic stops). `MODE=live` trades real funds through the Binance
+    Binance spot trading bot manager (1h strategy candles; 1h ATR trailing stop). `MODE=live` trades real funds through the Binance
     spot API. `MODE=test` is **paper trading**: real mainnet prices, simulated fills, fake USDT and a separate
     database copy under `data-test/`; no API keys are needed. In live mode the API key needs Reading + Spot trading,
     no withdrawals.
@@ -49,16 +49,10 @@ components:
         entryFill: { type: number }
         qty: { type: number }
         notional: { type: number }
-        initialStop: { type: number, description: 'classic: entry - 3 ATR (capped by the TP); dynamic: entry - 2 ATR' }
-        stop: { type: number, description: 'current trail stop (classic: highest close - 3 ATR; dynamic: the 1s trail S)' }
-        hardStop: { type: number, description: 'classic: entry - 3.5 ATR; dynamic: the initial 2 ATR stop' }
-        restingStop: { type: number, description: 'order resting on the exchange (classic: max(hardStop, stop - 0.75 ATR); dynamic: the 1s trail S)' }
-        atrAtEntry: { type: number, nullable: true, description: 'dynamic: ATR14 frozen at entry' }
-        trail:
-          type: object
-          nullable: true
-          description: 'dynamic: persisted 1s trail state (entry, atr, b0, s, peak, prevClose, lastBarTs)'
-          additionalProperties: true
+        initialStop: { type: number, description: 'entry - 2 ATR (capped by the take-profit when one is set)' }
+        stop: { type: number, description: 'current trail stop (highest close - 2 ATR, never loosened)' }
+        hardStop: { type: number, description: 'entry - 2 ATR (capped by the take-profit when one is set)' }
+        restingStop: { type: number, description: 'order resting on the exchange: max(hardStop, stop - 0.75 ATR)' }
         stopOrderId: { type: string, nullable: true, description: exchange id of the resting stop order }
         stopOrderPlaced: { type: boolean, nullable: true }
         ratcheted: { type: boolean }
@@ -72,7 +66,6 @@ components:
         name: { type: string }
         assets: { type: array, items: { $ref: '#/components/schemas/Symbol' }, description: snapshot of the global selected universe plus any held/pending symbol }
         status: { type: string, enum: [active, inactive] }
-        trailMode: { type: string, enum: [classic, dynamic], description: 'stop model: classic 1h ATR trail, or the 1s dynamic range trail (new bots default to dynamic)' }
         takeProfitPct: { type: number, nullable: true, description: 'optional auto-exit threshold as a percentage of entry capital (e.g. 20 = +20%); null/0 = disabled' }
         takeProfitPrice: { type: number, nullable: true, description: 'take-profit trigger price of the open position (null when flat or disabled)' }
         breakeven: { type: boolean, description: 'optional stop-to-breakeven: after +0.5R of unrealized profit (or 50% of the distance to the TP when one is set), floor both stops at net breakeven + 0.15 ATR, then trail up' }
@@ -239,8 +232,7 @@ paths:
         trade only needs its own asset); `symbolsPaused` = tracked but not pulled. Also returns `binanceBase` (public
         market-data REST host) and `binanceWs` (Binance stream base the dashboard uses for live prices), `universe`
         (selection size, max, candidates, last refresh, scan progress, last error)
-        and `strategy` (Donchian version). `feed` reports the per-symbol 1s kline subscriptions used by dynamic bots
-        (health + last price). Live-version fields: `mode` (`live`|`test`), `exchange` (execution backend),
+        and `strategy` (Donchian version). Live-version fields: `mode` (`live`|`test`), `exchange` (execution backend),
         `executionBase`, `auth` and `secure`. `tunnel` (when `TUNNEL=true`) reports the cloudflared supervisor:
         `state` (`starting`|`up`|`down`|`stopped`), the current public `url`, `restarts` and `lastExitCode`. There is no
         connectivity heartbeat: Telegram alerts are emitted only for failed functional API requests, rejected orders,
@@ -249,12 +241,6 @@ paths:
         '200':
           description: Status
           content: { application/json: { schema: { type: object } } }
-        '401': { $ref: '#/components/responses/Unauthorized' }
-  /api/feed:
-    get:
-      summary: 1s kline feed status for the symbols a dynamic bot holds or is about to enter
-      responses:
-        '200': { description: Feed, content: { application/json: { schema: { type: object } } } }
         '401': { $ref: '#/components/responses/Unauthorized' }
   /api/universe:
     get:
@@ -366,7 +352,6 @@ paths:
                 takeProfitPct: { type: number, minimum: 0, maximum: 200, description: 'optional auto-exit when the position reaches this PnL (% of entry capital); 0 = disabled' }
                 breakeven: { type: boolean, default: false, description: 'optional: floor both stops at net breakeven after +0.5R of unrealized profit (or 50% of the TP distance), then trail up' }
                 noCooldown: { type: boolean, default: false, description: 'optional: skip the post-exit cooldown so the bot can re-enter on the next signal' }
-                trailMode: { type: string, enum: [classic, dynamic], default: dynamic, description: 'stop model: classic 1h ATR trail, or the 1s dynamic range trail (2 ATR initial stop; needs a healthy 1s kline feed)' }
       responses:
         '201': { description: Created, content: { application/json: { schema: { $ref: '#/components/schemas/Bot' } } } }
         '400': { $ref: '#/components/responses/Invalid' }
@@ -398,7 +383,6 @@ paths:
                 takeProfitPct: { type: number, nullable: true, minimum: 0, maximum: 200, description: 'change/disable (0 or null) the take-profit threshold; applies to an open trade too' }
                 breakeven: { type: boolean, description: 'enable/disable the stop-to-breakeven floor; applies to an open trade too' }
                 noCooldown: { type: boolean, description: 'enable/disable the post-exit cooldown; disabling it also releases an active cooldown immediately' }
-                trailMode: { type: string, enum: [classic, dynamic], description: 'switch the stop model; mid-trade keeps the tighter stop and seeds the trail from the live ATR' }
       responses:
         '200': { description: Updated, content: { application/json: { schema: { $ref: '#/components/schemas/Bot' } } } }
         '400': { $ref: '#/components/responses/Invalid' }

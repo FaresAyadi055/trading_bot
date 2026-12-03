@@ -16,7 +16,6 @@ import { applyLiveEntry, closePosition, rejectEntry, sizeEntry, takeProfitPrice 
 import { applyPending, getBot, listBots, loadState, need, saveBot, saveState, writeFx } from './bots'
 import { fetchBalances, ledger, snapshot } from './capital'
 import { getExchange, baseAsset, ExchangeError, type Fill, type OrderState } from './exchange'
-import { currentFeed } from './feed'
 import * as M from './messages'
 import { notifyApiFailure } from './notify'
 import { P } from './params'
@@ -47,17 +46,9 @@ function failure(botId: string, what: 'BUY' | 'SELL' | 'STOP', symbol: string, e
   console.error(`[live] bot ${botId} ${what} ${symbol} failed:`, errText(e))
 }
 
-/**
- * Execute whatever the bot is waiting for (one order at a time per bot).
- * `waitMs` lets a time-critical caller (the 1s trail exit) wait for an in-flight stop reconciliation
- * instead of returning and leaving the exit to the next 15s monitor tick.
- */
-export async function executeBot(botId: string, now = Date.now(), waitMs = 0): Promise<void> {
-  if (busy.has(botId)) {
-    const until = Date.now() + waitMs
-    while (busy.has(botId) && Date.now() < until) await new Promise((r) => setTimeout(r, 20))
-    if (busy.has(botId)) return
-  }
+/** Execute whatever the bot is waiting for (one order at a time per bot). */
+export async function executeBot(botId: string, now = Date.now()): Promise<void> {
+  if (busy.has(botId)) return
   busy.add(botId)
   try {
     const { st } = loadState(botId)
@@ -254,12 +245,6 @@ async function buyIn(botId: string, now: number) {
     tx(() => { saveState(botId, st, last); writeFx(botId, fx) })
   }
   if (now - (pend.queuedBar + 1) * BAR_MS > LIVE_BAR_MAX_AGE_MS) return drop('entry_expired', 'entry is older than the live window; dropped')
-  // Dynamic bots must have a live 1s feed: an entry whose stop feed is blind is not opened (§5.5, §7.2).
-  if (getBot(botId)?.trail_mode === 'dynamic') {
-    const feed = currentFeed()
-    if (!feed) return drop('feed_unhealthy', 'dynamic trail needs the 1s kline feed, but it is not running')
-    if (!(await feed.ensureHealthy(pend.symbol))) return drop('feed_unhealthy', `1s kline feed for ${pend.symbol} is not healthy after a REST resync; entry dropped`)
-  }
   const ex = getExchange()
   let ref: number
   try { ref = (await ex.prices([pend.symbol]))[pend.symbol]! } catch (e) { failure(botId, 'BUY', pend.symbol, e, now); return drop('exec_failed', `no price: ${errText(e)}`) }
@@ -286,8 +271,7 @@ async function buyIn(botId: string, now: number) {
   const { st: s2, last } = loadState(botId)
   s2.pending = pend // the order is real whatever happened to the intent meanwhile
   const fx = newFx()
-  const seedCloses = b2.trail_mode === 'dynamic' ? currentFeed()?.closes(pend.symbol) : undefined
-  applyLiveEntry(b2, s2, fx, { now, fresh: true, live: true }, t, { qty: fill.qty, usdt: fill.usdt, feeUsdt: fill.feeUsdt, orderRef: fill.orderRef, seedCloses })
+  applyLiveEntry(b2, s2, fx, { now, fresh: true, live: true }, t, { qty: fill.qty, usdt: fill.usdt, feeUsdt: fill.feeUsdt, orderRef: fill.orderRef })
   tx(() => { saveBot(b2); saveState(botId, s2, last); writeFx(botId, fx) })
   // protect the position immediately: the resting stop goes in right after the buy
   const { st: s3 } = loadState(botId)

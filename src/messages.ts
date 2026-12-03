@@ -42,7 +42,6 @@ const REASON_TEXT: Record<string, string> = {
   cost_gate: 'cost gate', slot_taken: 'slot taken by a better candidate',
   min_notional: 'below minimum notional', drawdown_pause: 'drawdown pause', cooldown: 'cooldown', rolling_loss_cap: 'rolling loss cap',
   entry_expired: 'entry not executed in time', capital_guard: 'capital guard (not enough unallocated USDT in the account)', exec_failed: 'order execution failed',
-  feed_unhealthy: '1s price feed unhealthy (dynamic trail)',
 }
 export const reasonText = (r: string) => REASON_TEXT[r] ?? r
 

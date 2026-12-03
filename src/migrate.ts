@@ -5,7 +5,7 @@ import { newBotState, newDay } from './engine'
 import { barIndex } from './time'
 import type { BotState, Position } from './types'
 
-export const SCHEMA_VERSION = 13
+export const SCHEMA_VERSION = 14
 
 export function migrate(db: Database, from: number): void {
   if (from < 2) v1ToV2(db)
@@ -20,6 +20,7 @@ export function migrate(db: Database, from: number): void {
   if (from < 11) v10ToV11(db)
   if (from < 12) v11ToV12(db)
   if (from < 13) v12ToV13(db)
+  if (from < 14) v13ToV14(db)
   db.query("INSERT INTO meta(key,value) VALUES('schema_version',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value").run(String(SCHEMA_VERSION))
 }
 
@@ -208,4 +209,27 @@ function v12ToV13(db: Database) {
   const has = db.query("SELECT 1 FROM pragma_table_info('bots') WHERE name='trail_mode'").get()
   if (!has) db.exec("ALTER TABLE bots ADD COLUMN trail_mode TEXT NOT NULL DEFAULT 'classic'")
   db.query("DELETE FROM meta WHERE key='score_min_test'").run()
+}
+
+/**
+ * v14 (classic-only stop model): dynamic mode is removed, so the per-bot stop model column and the persisted
+ * 1s trail state are dropped. An open position keeps its stops: the next bar resumes the classic 1h ATR trail
+ * from `stop`/`hardStop`/`restingStop` (monotonic, so it can only stay the same or tighten).
+ */
+function v13ToV14(db: Database) {
+  db.transaction(() => {
+    const has = db.query("SELECT 1 FROM pragma_table_info('bots') WHERE name='trail_mode'").get()
+    if (has) db.exec('ALTER TABLE bots DROP COLUMN trail_mode')
+    const states = db.query('SELECT bot_id, state FROM bot_state').all() as { bot_id: string; state: string }[]
+    for (const s of states) {
+      try {
+        const st = JSON.parse(s.state)
+        if (st.position) {
+          delete st.position.trail
+          delete st.position.atrAtEntry
+        }
+        db.query('UPDATE bot_state SET state=? WHERE bot_id=?').run(JSON.stringify(st), s.bot_id)
+      } catch { /* malformed: leave it to the operator */ }
+    }
+  })()
 }

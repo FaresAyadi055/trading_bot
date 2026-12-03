@@ -32,7 +32,7 @@ beforeAll(async () => {
     bots: await import('../src/bots'), runner: await import('../src/runner'), db: (await import('../src/db')).db,
     ind: await import('../src/indicators'), strat: await import('../src/strategy'), v: await import('../src/validate'),
     sym: await import('../src/symbols'), feat: await import('../src/features'), engine: await import('../src/engine'),
-    types: await import('../src/types'), trail: await import('../src/trail'),
+    types: await import('../src/types'),
   }
 })
 
@@ -102,113 +102,26 @@ test('validation: hand-written parsing, capital and universe config', () => {
   expect(() => m.v.parseWhen('later')).toThrow()
 })
 
-test('sizing: every entry commits the whole cash allocation, with the standard ATR stop', () => {
+test('sizing: every entry commits the whole cash allocation, with the 2 ATR stop', () => {
   select(['BTCUSDT'])
-  const bot = m.bots.createBot({ trailMode: 'classic', name: 'ai', capital: 100 })
-  const pend: any = { kind: 'entry', symbol: 'BTCUSDT', strategy: 'A', queuedBar: 1, atr: 1, stopAtr: 3, slip: 0.0005 }
+  const bot = m.bots.createBot({ name: 'ai', capital: 100 })
+  const pend: any = { kind: 'entry', symbol: 'BTCUSDT', strategy: 'A', queuedBar: 1, atr: 1, stopAtr: 2, slip: 0.0005 }
   const z = m.engine.sizeEntry(bot, pend, 100)
   expect(z.ok).toBe(true)
   if (!z.ok) return
   expect(z.notional).toBe(100) // entire cash, not a risk budget or a position cap
-  expect(z.stop).toBeCloseTo(97, 10) // 3 ATR initial stop
-  expect(z.hard).toBeCloseTo(96.5, 10) // 3.5 ATR hard stop
-  expect(z.stopDist).toBeCloseTo(3.5 + 100 * 0.0005 * 5, 10)
-})
-
-test('sizing: dynamic mode uses the 2 ATR stop, not the classic 3 / 3.5 ATR', () => {
-  select(['BTCUSDT'])
-  const bot = m.bots.createBot({ name: 'dyn', capital: 100, trailMode: 'dynamic' })
-  const pend: any = { kind: 'entry', symbol: 'BTCUSDT', strategy: 'A', queuedBar: 1, atr: 1, stopAtr: 3.5, slip: 0.0005 }
-  const z = m.engine.sizeEntry(bot, pend, 100)
-  expect(z.ok).toBe(true)
-  if (!z.ok) return
-  expect(z.stop).toBeCloseTo(98, 10)
-  expect(z.hard).toBeCloseTo(98, 10)
+  expect(z.stop).toBeCloseTo(98, 10) // 2 ATR initial stop
+  expect(z.hard).toBeCloseTo(98, 10) // 2 ATR hard stop
   expect(z.stopDist).toBeCloseTo(2 + 100 * 0.0005 * 5, 10)
 })
 
-const dynPosition = (stop = 98, atr = 1) => ({
-  symbol: 'BTCUSDT', strategy: 'A' as const, entryTs: END, entryFill: 100, qty: 1, notional: 100,
-  initialStop: stop, stop, hardStop: stop, restingStop: stop, highestClose: 100, highestHigh: 100,
-  ratcheted: false, barsHeld: 1, riskUsdt: 2, maxUnrealizedR: 0, slip: 0.001, atrAtEntry: atr,
-  trail: m.trail.newTrail(100, atr),
-})
-
-test('engine: dynamic mode does not re-ratchet the stop from the 1h close', () => {
-  select(['BTCUSDT'])
-  const bot = m.bots.createBot({ name: 'dyn2', capital: 100, trailMode: 'dynamic' })
-  const st = m.engine.newBotState(0)
-  st.position = dynPosition()
-  const row: any = {
-    symbol: 'BTCUSDT', t: END, open: 100, high: 106, low: 99.5, close: 105, volume: 1, ema200: 90, atr14: 1,
-    donchian40: 95, donchianLow40: 80, volRatio: 2, persistenceEr: 0.8, relReturn: 0.1, atrPctPctl: 0.5,
-    volumeUsdMedian: 1e9, dataOk: true, signalA: false,
-  }
-  m.engine.stepBot(bot, st, new Map([['BTCUSDT', row]]), END, m.types.newFx(), { now: END, fresh: true })
-  expect(st.position!.stop).toBe(98)              // the 1s trail owns S; a +5% 1h close changes nothing
-  expect(st.position!.trail!.s).toBe(98)
-  expect(st.position!.highestClose).toBe(105)
-})
-
-test('engine: a ratcheted dynamic stop is not re-checked against an earlier 1h low', () => {
-  select(['BTCUSDT'])
-  const bot = m.bots.createBot({ name: 'dyn5', capital: 100, trailMode: 'dynamic' })
-  const st = m.engine.newBotState(0)
-  const pos = dynPosition()
-  pos.stop = pos.restingStop = 103.5
-  pos.trail.s = 103.5
-  pos.ratcheted = true
-  st.position = pos
-  const row: any = {
-    symbol: 'BTCUSDT', t: END, open: 100, high: 106, low: 99.5, close: 105, volume: 1, ema200: 90, atr14: 1,
-    donchian40: 95, donchianLow40: 80, volRatio: 2, persistenceEr: 0.8, relReturn: 0.1, atrPctPctl: 0.5,
-    volumeUsdMedian: 1e9, dataOk: true, signalA: false,
-  }
-  m.engine.stepBot(bot, st, new Map([['BTCUSDT', row]]), END, m.types.newFx(), { now: END, fresh: true })
-  expect(st.position).not.toBeNull()            // the low printed before S ratcheted; the 1s path already saw it
-  expect(st.position!.trail!.s).toBe(103.5)
-})
-
-test('engine: the dynamic kill switch floors S (monotonic, never loosens)', () => {
-  select(['BTCUSDT'])
-  const bot = m.bots.createBot({ name: 'dyn3', capital: 100, trailMode: 'dynamic' })
-  const st = m.engine.newBotState(0)
-  st.position = dynPosition()
-  const row: any = {
-    symbol: 'BTCUSDT', t: END, open: 100, high: 106, low: 99.5, close: 105, volume: 1, ema200: 90, atr14: 1,
-    donchian40: 95, donchianLow40: 80, volRatio: 2, persistenceEr: 0.8, relReturn: 0.1, atrPctPctl: 0.999,
-    volumeUsdMedian: 1e9, dataOk: true, signalA: false,
-  }
-  m.engine.stepBot(bot, st, new Map([['BTCUSDT', row]]), END, m.types.newFx(), { now: END, fresh: true })
-  expect(st.position!.trail!.s).toBeCloseTo(103.5, 10) // close - 1.5 ATR
-  expect(st.position!.stop).toBeCloseTo(103.5, 10)
-  expect(st.position!.restingStop).toBeCloseTo(103.5, 10)
-})
-
-test('engine: dynamic mode keeps the 1h low as an intrabar backstop', () => {
-  select(['BTCUSDT'])
-  const bot = m.bots.createBot({ name: 'dyn4', capital: 100, trailMode: 'dynamic' })
-  const st = m.engine.newBotState(0)
-  st.position = dynPosition()
-  const fx = m.types.newFx()
-  const row: any = {
-    symbol: 'BTCUSDT', t: END, open: 97.5, high: 99, low: 97, close: 98.5, volume: 1, ema200: 90, atr14: 1,
-    donchian40: 95, donchianLow40: 80, volRatio: 2, persistenceEr: 0.8, relReturn: 0.1, atrPctPctl: 0.5,
-    volumeUsdMedian: 1e9, dataOk: true, signalA: false,
-  }
-  m.engine.stepBot(bot, st, new Map([['BTCUSDT', row]]), END, fx, { now: END, fresh: true })
-  expect(st.position).toBeNull()
-  expect(fx.tx[0].exit_reason).toBe('HARD_STOP')
-  expect(fx.tx[0].price).toBeCloseTo(97.5 * (1 - 0.001 * 5), 10) // gap fill at the open
-})
-
-test('trail: 3 ATR from the highest close, resting stop 0.75 ATR below', () => {
+test('trail: 2 ATR from the highest close, resting stop 0.75 ATR below', () => {
   const makeState = () => {
     const st = m.engine.newBotState(0)
     st.position = {
       symbol: 'BTCUSDT', strategy: 'A', entryTs: END, entryFill: 100, qty: 1, notional: 100,
-      initialStop: 97, stop: 97, hardStop: 96.5, restingStop: 96.5, highestClose: 100, highestHigh: 100,
-      ratcheted: false, barsHeld: 1, riskUsdt: 3.5, maxUnrealizedR: 0, slip: 0.001,
+      initialStop: 98, stop: 98, hardStop: 98, restingStop: 98, highestClose: 100, highestHigh: 100,
+      ratcheted: false, barsHeld: 1, riskUsdt: 2, maxUnrealizedR: 0, slip: 0.001,
     }
     return st
   }
@@ -226,8 +139,8 @@ test('trail: 3 ATR from the highest close, resting stop 0.75 ATR below', () => {
   }
   const ai = run()
   // the trail starts from entry (no breakeven floor) and never loosens
-  expect(ai.position!.stop).toBeCloseTo(107, 10) // highestClose - 3 ATR
-  expect(ai.position!.restingStop).toBeCloseTo(106.25, 10) // stop - 0.75 ATR
+  expect(ai.position!.stop).toBeCloseTo(108, 10) // highestClose - 2 ATR
+  expect(ai.position!.restingStop).toBeCloseTo(107.25, 10) // stop - 0.75 ATR
 })
 
 test('take-profit: intrabar exit at the net target', () => {
@@ -267,9 +180,9 @@ test('take-profit: intrabar exit at the net target', () => {
 
 test('take-profit: the stop is capped at a 1:1 payoff and the cost gate ignores the TP', () => {
   select(['BTCUSDT'])
-  // BTC, 4% ATR: the normal 3.5 ATR hard stop (14%) is far wider than a 10% TP, so it is capped.
-  const bot = m.bots.createBot({ trailMode: 'classic', name: 'tpcap', capital: 100, takeProfitPct: 10 })
-  const pend: any = { kind: 'entry', symbol: 'BTCUSDT', strategy: 'A', queuedBar: 1, atr: 4, stopAtr: 3, slip: 0.0005 }
+  // BTC, 6% ATR: the normal 2 ATR hard stop (12%) is wider than a 10% TP, so it is capped.
+  const bot = m.bots.createBot({ name: 'tpcap', capital: 100, takeProfitPct: 10 })
+  const pend: any = { kind: 'entry', symbol: 'BTCUSDT', strategy: 'A', queuedBar: 1, atr: 6, stopAtr: 2, slip: 0.0005 }
   const z = m.engine.sizeEntry(bot, pend, 100)
   expect(z.ok).toBe(true)
   if (!z.ok) return
@@ -279,39 +192,39 @@ test('take-profit: the stop is capped at a 1:1 payoff and the cost gate ignores 
   expect(z.stop).toBeCloseTo(z.hard, 10) // R / trail reference is capped the same way
   expect(z.stopDist).toBeCloseTo(profit, 10) // stop + 5x stop slippage == the TP's net profit -> 1:1
 
-  // A 2.5% TP caps the stop at ~2.25%; the cost gate still measures the standard 3.5 ATR stop, so it passes.
-  const tight = m.bots.createBot({ trailMode: 'classic', name: 'tp2', capital: 100, takeProfitPct: 2.5 })
-  const small = m.engine.sizeEntry(tight, { ...pend, atr: 4 }, 100)
+  // A 2.5% TP caps the stop at ~2.25%; the cost gate still measures the standard 2 ATR stop, so it passes.
+  const tight = m.bots.createBot({ name: 'tp2', capital: 100, takeProfitPct: 2.5 })
+  const small = m.engine.sizeEntry(tight, { ...pend, atr: 6 }, 100)
   expect(small.ok).toBe(true)
   if (!small.ok) return
   expect(small.stopDist).toBeCloseTo(2.5 / 0.999, 10)
   expect(small.hard).toBeCloseTo(100 - (2.5 / 0.999 - 100 * 0.0005 * 5), 10)
 
   // Only a TP smaller than the stop-slippage stress itself is unusable (the stop would sit at/above the fill).
-  const tooTight = m.bots.createBot({ trailMode: 'classic', name: 'tp0', capital: 100, takeProfitPct: 0.1 })
-  const bad = m.engine.sizeEntry(tooTight, { ...pend, atr: 4 }, 100)
+  const tooTight = m.bots.createBot({ name: 'tp0', capital: 100, takeProfitPct: 0.1 })
+  const bad = m.engine.sizeEntry(tooTight, { ...pend, atr: 6 }, 100)
   expect(bad.ok).toBe(false)
   if (bad.ok) return
   expect(bad.why).toContain('too close')
 
-  // Without a TP the standard 3.0/3.5 ATR stops are untouched.
-  const plain = m.bots.createBot({ trailMode: 'classic', name: 'tpnone', capital: 100 })
+  // Without a TP the standard 2.0/2.0 ATR stops are untouched.
+  const plain = m.bots.createBot({ name: 'tpnone', capital: 100 })
   const base = m.engine.sizeEntry(plain, { ...pend, atr: 1 }, 100)
   expect(base.ok).toBe(true)
   if (!base.ok) return
-  expect(base.stop).toBeCloseTo(97, 10)
-  expect(base.hard).toBeCloseTo(96.5, 10)
+  expect(base.stop).toBeCloseTo(98, 10)
+  expect(base.hard).toBeCloseTo(98, 10)
 })
 
 test('take-profit: the stop is NOT capped when the standard ATR stop is already tighter', () => {
   select(['BTCUSDT'])
-  const bot = m.bots.createBot({ trailMode: 'classic', name: 'tpwide', capital: 100, takeProfitPct: 20 })
-  const pend: any = { kind: 'entry', symbol: 'BTCUSDT', strategy: 'A', queuedBar: 1, atr: 1, stopAtr: 3, slip: 0.0005 }
+  const bot = m.bots.createBot({ name: 'tpwide', capital: 100, takeProfitPct: 20 })
+  const pend: any = { kind: 'entry', symbol: 'BTCUSDT', strategy: 'A', queuedBar: 1, atr: 1, stopAtr: 2, slip: 0.0005 }
   const z = m.engine.sizeEntry(bot, pend, 100)
   expect(z.ok).toBe(true)
   if (!z.ok) return
-  expect(z.stop).toBeCloseTo(97, 10)
-  expect(z.hard).toBeCloseTo(96.5, 10)
+  expect(z.stop).toBeCloseTo(98, 10)
+  expect(z.hard).toBeCloseTo(98, 10)
 })
 
 test('stop-to-breakeven: with a take-profit the arm is a fraction of the TP distance', () => {
@@ -451,28 +364,28 @@ test('optional stop-to-breakeven: +0.5R floors both stops at net breakeven, then
   // disabled: the old trail-only behaviour is untouched
   const off = make(false)
   m.engine.stepBot(off.bot, off.st, new Map([['BTCUSDT', bar(103, 104, 99)]]), END, m.types.newFx(), { now: Date.now(), fresh: true })
-  expect(off.st.position!.stop).toBeCloseTo(100, 6)
-  expect(off.st.position!.restingStop).toBeCloseTo(99.25, 6)
+  expect(off.st.position!.stop).toBeCloseTo(101, 6) // 103 - 2 ATR
+  expect(off.st.position!.restingStop).toBeCloseTo(100.25, 6) // stop - 0.75 ATR
 
-  // enabled: +1.33R arms the floor; both stops sit at net breakeven + 0.15 ATR
+  // enabled: +0.67R arms the floor; both stops sit at net breakeven + 0.15 ATR
   const on = make(true)
-  m.engine.stepBot(on.bot, on.st, new Map([['BTCUSDT', bar(103, 104, 99)]]), END, m.types.newFx(), { now: Date.now(), fresh: true })
-  expect(on.st.position!.maxUnrealizedR).toBeCloseTo(4 / 3, 6)
+  m.engine.stepBot(on.bot, on.st, new Map([['BTCUSDT', bar(101, 102, 99)]]), END, m.types.newFx(), { now: Date.now(), fresh: true })
+  expect(on.st.position!.maxUnrealizedR).toBeCloseTo(2 / 3, 6)
   expect(on.st.position!.stop).toBeCloseTo(be + 0.15, 6)
   expect(on.st.position!.restingStop).toBeCloseTo(be + 0.15, 6)
 
   // the trail climbs above breakeven; the resting stop follows 0.75 ATR below it
   m.engine.stepBot(on.bot, on.st, new Map([['BTCUSDT', bar(108, 110, 105)]]), END + BAR, m.types.newFx(), { now: Date.now(), fresh: true })
-  expect(on.st.position!.stop).toBeCloseTo(105, 6)
-  expect(on.st.position!.restingStop).toBeCloseTo(104.25, 6)
+  expect(on.st.position!.stop).toBeCloseTo(106, 6) // 108 - 2 ATR
+  expect(on.st.position!.restingStop).toBeCloseTo(105.25, 6)
 
   // a pullback to the resting stop exits there (not at the old hard stop)
   const fx = m.types.newFx()
-  m.engine.stepBot(on.bot, on.st, new Map([['BTCUSDT', bar(104.5, 105, 104, 104.5)]]), END + 2 * BAR, fx, { now: Date.now(), fresh: true })
+  m.engine.stepBot(on.bot, on.st, new Map([['BTCUSDT', bar(105.5, 105.8, 105, 105.5)]]), END + 2 * BAR, fx, { now: Date.now(), fresh: true })
   expect(on.st.position).toBeNull()
   const sell = fx.tx.find((t: any) => t.action === 'SELL')!
   expect(sell.exit_reason).toBe('STOP')
-  expect(sell.price).toBeCloseTo(104.25 * (1 - 0.001 * 5), 6)
+  expect(sell.price).toBeCloseTo(105.25 * (1 - 0.001 * 5), 6)
   expect(sell.pnl).toBeGreaterThan(0)
 })
 
@@ -487,7 +400,7 @@ test('symbols: unknown pairs are rejected, valid ones accepted', async () => {
 
 test('any asset: buys the breakout, logs strategy + notifications, idempotent, rolling window constant', () => {
   select(['PEPEUSDT'])
-  const bot = m.bots.createBot({ trailMode: 'classic', name: 't', capital: 1000 })
+  const bot = m.bots.createBot({ name: 't', capital: 1000 })
   expect(bot.assets).toEqual(['PEPEUSDT'])
   const cs = candles(520, 470)
   m.runner.upsertCandles('PEPEUSDT', cs.slice(0, 251))
@@ -522,9 +435,9 @@ test('data pulling: only assets an active bot listens to; a bot in a trade needs
   for (const b of m.bots.listBots()) m.bots.deleteBot(b.id, 'now')
   select(['AAAUSDT', 'BBBUSDT'])
   expect(m.bots.neededSymbols()).toEqual([])
-  const a = m.bots.createBot({ trailMode: 'classic', name: 'a', capital: 500 })
+  const a = m.bots.createBot({ name: 'a', capital: 500 })
   expect(m.bots.neededSymbols()).toEqual(['AAAUSDT', 'BBBUSDT'])
-  const b = m.bots.createBot({ trailMode: 'classic', name: 'b', capital: 500, active: false })
+  const b = m.bots.createBot({ name: 'b', capital: 500, active: false })
   b.assets = ['BBBUSDT', 'CCCUSDT']; m.bots.saveBot(b) // an inactive bot never contributes
   expect(m.bots.neededSymbols()).toEqual(['AAAUSDT', 'BBBUSDT'])
   // bot a enters AAA: BBB is no longer pulled for it (nobody else listens to BBB)
@@ -533,7 +446,7 @@ test('data pulling: only assets an active bot listens to; a bot in a trade needs
   m.bots.saveState(a.id, st, last)
   expect(m.bots.neededSymbols()).toEqual(['AAAUSDT'])
   // another active bot that also listens to BBB brings it back
-  const c = m.bots.createBot({ trailMode: 'classic', name: 'c', capital: 500 })
+  const c = m.bots.createBot({ name: 'c', capital: 500 })
   c.assets = ['BBBUSDT']; m.bots.saveBot(c)
   expect(m.bots.neededSymbols()).toEqual(['AAAUSDT', 'BBBUSDT'])
   m.bots.deleteBot(c.id, 'now')
@@ -550,7 +463,7 @@ test('data pulling: only assets an active bot listens to; a bot in a trade needs
 
 test('lifecycle: after_exit waits for the trade, delete removes every footprint', () => {
   select(['ETHUSDT', 'SOLUSDT'])
-  const bot = m.bots.createBot({ trailMode: 'classic', name: 'w', capital: 500 })
+  const bot = m.bots.createBot({ name: 'w', capital: 500 })
   const { st, last } = m.bots.loadState(bot.id)
   st.position = position('ETHUSDT')
   m.bots.saveState(bot.id, st, last)
@@ -569,7 +482,7 @@ test('daily summary: built after the last bar of the UTC day, resets the day acc
   const { buildDailySummary } = await import('../src/summary')
   const { newBotState } = await import('../src/engine')
   select(['DDDUSDT'])
-  const bot = m.bots.createBot({ trailMode: 'classic', name: 'd', capital: 100 })
+  const bot = m.bots.createBot({ name: 'd', capital: 100 })
   const cs = candles(30, 99)
   m.runner.upsertCandles('DDDUSDT', cs)
   const S = m.runner.loadSeries('DDDUSDT')

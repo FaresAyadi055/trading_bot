@@ -8,23 +8,23 @@
 | `ema` | **200, `adjust=False`, `min_periods=400`** (or SMA-seeded) | Seed weight is still about 13% at bar 200; 400 bars cuts it to about 2% and screens out young listings |
 | `volume_mult` | **1.5 × `volSma20`**, plus **ceiling 5×** | 1.2x passes about 35-45% of bars; the ceiling rejects blow-off candles |
 | extension gate | **skip if close > level + 2.0 ATR** | Late entries have poor stop-to-reward |
-| initial stop | **`entry − 3.0 × ATR14`** (capped to the TP's net profit when a take-profit is set) | Keep |
-| hard stop | **`entry − 3.5 × ATR14`**, resting intrabar; capped so hard-stop + 5× slip ≤ TP net profit (1:1) | Closer to the sizing distance, so realized risk matches the budget |
+| initial stop | **`entry − 2.0 × ATR14`** (capped to the TP's net profit when a take-profit is set) | Keep |
+| hard stop | **`entry − 2.0 × ATR14`**, resting intrabar; capped so hard-stop + 5× slip ≤ TP net profit (1:1) | The sizing distance is the realized risk budget |
 | resting stop ratchet | **`max(hardStop, trailStop − 0.75 ATR)`**, updated each scan | Locks in gains against flash crashes between closes |
-| trail | **same**, sweep 2.5-4.0 | Look for a plateau, not a peak |
+| trail | **`highest close − 2.0 × ATR14`** | The 1h ATR trail; never loosens |
 | trail exit | **same** | Keep |
 | stop-to-breakeven | **optional, off by default**: without a TP, after `maxUnrealizedR ≥ 0.5R`; with one, at 50% of the distance to the TP; floor both stops at net breakeven + 0.15 ATR | Protects a winner without waiting for the bar close |
 | time stop | **`barsHeld ≥ 48`** (keep) | Safety valve only |
 | stagnation exit | **exit at bar 24 if max unrealized < +1R** | Frees capital under one-trade-at-a-time |
 | sizing | **whole cash per entry** (the bot's capital allocation is the risk budget) | No separate risk % or position cap; the worst-case stop distance defines the loss |
-| stop band gate | **drop**, or make the stop structure-based so it varies | Redundant when the stop is always exactly 3.0 ATR |
+| stop band gate | **drop**, or make the stop structure-based so it varies | Redundant when the stop is always exactly 2.0 ATR |
 | score weights (A) | **same starting weights**, run ablations | Confirm each term adds value and isn't correlated with another |
 | caps | **breakout term peaks at ~1.0 ATR then declines** (or keep cap plus the 2 ATR gate); volume cap 3.0× | A 3 ATR breakout shouldn't score the same as a 1 ATR one |
 | dataOk | **≥ 400 bars**, contiguous, finite | Matches the EMA warmup |
 | costs: fee | **0.001/side** (0.00075 with BNB) | Keep |
 | costs: slip | **0.001-0.002 for alts**, tiered by 1h-bar dollar volume (0.0005 for BTC/ETH; 10 bps ≥ $25M/bar, 15 bps ≥ $6.25M/bar) | Mid-cap alts at breakout opens cost more; thresholds are the 4h $100M/$25M divided by four |
 | costs: stop slip | **stress test at 5×** | Stops fill in the worst conditions |
-| cost gate | **round-trip cost ≤ 0.30 × the 3.5 ATR risk** (rescaled from the 4h 0.15) | A 1h ATR is about half a 4h ATR, so 0.30 keeps the same absolute cost allowance |
+| cost gate | **round-trip cost ≤ 0.525 × the 2.0 ATR risk** | Keeps the same absolute cost allowance as the 4h calibration (0.15 × 3.5 = 0.525 × 2.0 ATR) |
 
 ## Universe Filter Conditions:
 ## Universe filter for Donchian-40 / EMA200 / 1h long-only

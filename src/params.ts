@@ -31,9 +31,9 @@ export const P = {
     volumeMult: 1.5,
     volumeCeilMult: 5.0,
     extensionAtr: 2.0,
-    stopAtr: 3.0,
-    hardStopAtr: 3.5,
-    trailAtr: 3.0,
+    stopAtr: 2.0,
+    hardStopAtr: 2.0,
+    trailAtr: 2.0,
     /** Resting stop = max(hardStop, trailStop - 0.75 ATR), refreshed every scan. */
     restingTrailAtr: 0.75,
     /**
@@ -46,46 +46,6 @@ export const P = {
     stagnationMinR: 1.0,
   },
   maxHoldBars: 48,
-
-  /**
-   * Dynamic range trailing stop (bot/TRAIL_PLAN.md §4). Evaluated once per closed 1s kline for
-   * dynamic-mode positions; it replaces the close-based ATR trail / break-even for those bots.
-   * `scale = (atr / entry)^2 / atrSeconds` converts the 1h ATR into a per-tick variance, so
-   * `windowTicks = 60` is one minute of 1s returns.
-   */
-  trail: {
-    /** B0 = stopAtr * atr14, frozen at the real fill. */
-    stopAtr: 2.0,
-    windowTicks: 60,
-    tickSeconds: 1,
-    atrSeconds: 3600,
-    kUp: 0.25,
-    kDown: 0.65,
-    gDown: 1.0,
-    downCap: 2.0,
-    /** 1s closes kept, including the current one (W + 1). */
-    seedBars: 61,
-  },
-
-  /** 1s kline feed guard (bot/TRAIL_PLAN.md §5). Locked defaults; transport URL lives in config. */
-  feed: {
-    /** A closed bar older than this means the feed is stale. Closed bars arrive every second. */
-    staleAfterMs: 3_000,
-    /**
-     * A live socket can skip a second when the symbol does not trade. Missing seconds up to this
-     * age are carried forward as flat bars (previous close) instead of leaving the feed in `gap`
-     * forever; longer holes still require a REST backfill. Kept short so a real outage cannot be
-     * hidden by a long run of synthetic bars.
-     */
-    carryMs: 60_000,
-    /** Consecutive malformed messages before the socket is considered down. */
-    maxMalformed: 5,
-    backoffBaseMs: 500,
-    backoffCapMs: 30_000,
-    backoffJitter: 0.2,
-    /** Longest gap replayed from 1s REST; older gaps use the 1m fallback. */
-    maxResyncSec: 3_600,
-  },
 
   score: {
     breakoutCapAtr: 1.0,
@@ -117,11 +77,11 @@ export const P = {
 
   /**
    * Cost gate: round-trip cost (fees + 5x stop slippage) must be ≤ this fraction of the
-   * worst-case stop distance (R). Recalibrated for 1h bars: the 4h spec used 0.15, but a 1h
-   * ATR (and therefore the 3.5 ATR risk unit) is roughly half as large, so 0.30 keeps the same
-   * absolute cost allowance instead of silently doubling the effective strictness.
+   * worst-case stop distance (R). The risk unit is now the 2.0 ATR hard stop, so 0.525 keeps
+   * the same absolute cost allowance as the previous 1h calibration (0.30 × 3.5 ATR) and as the
+   * 4h spec (0.15 × 3.5 ATR): 0.525 × 2.0 = 1.05 ATR.
    */
-  maxCostInR: 0.30,
+  maxCostInR: 0.525,
 
   // ---- dynamic universe filter (refreshed twice a day, at 00:00 and 11:45 UTC) ----
   // Deliberately limited to three layers: eligibility, liquidity, and history. Liquidity needs BOTH a 24h

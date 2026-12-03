@@ -41,7 +41,7 @@ export function effectiveMinScore(state: number, universeSize: number): number {
 export type BlockReason =
   | 'score_below_min' | 'strategy_degraded' | 'cost_gate'
   | 'slot_taken' | 'min_notional' | 'drawdown_pause' | 'cooldown' | 'rolling_loss_cap'
-  | 'entry_expired' | 'capital_guard' | 'exec_failed' | 'feed_unhealthy'
+  | 'entry_expired' | 'capital_guard' | 'exec_failed'
 export interface Blocked { symbol: string; strategy: Strat; reason: BlockReason; detail: string }
 export interface Pick {
   symbol: string; strategy: Strat; score: number; stopAtr: number; costInR: number; targetCostMultiple: number
