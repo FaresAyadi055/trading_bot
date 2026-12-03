@@ -70,6 +70,15 @@ describe('transport', () => {
     expect(r.headers.get('content-security-policy')).toContain("default-src 'self'")
     expect(r.headers.get('referrer-policy')).toBe('no-referrer')
   })
+
+  test('CSP allows the configured price websocket origin (port included)', async () => {
+    const r = await https('/health', { headers: ip(13) })
+    const csp = r.headers.get('content-security-policy') ?? ''
+    // Host-sources without a port only match the scheme's default port, so `wss://*.binance.com`
+    // alone blocks the default stream host on :9443 and the dashboard loses live prices in a trade.
+    const ws = new URL(config.binanceWs)
+    expect(csp).toContain(`${ws.protocol}//${ws.host}`)
+  })
 })
 
 describe('session cookie', () => {

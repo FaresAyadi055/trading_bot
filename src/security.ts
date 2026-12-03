@@ -187,13 +187,30 @@ export const httpsGuard: MiddlewareHandler = async (c, next) => {
 
 // ---- security headers ----------------------------------------------------------------------
 
+/**
+ * CSP source for the configured price websocket. A host-source without an explicit port only matches the
+ * scheme's default port, so the Binance stream host on `:9443` (the default `BINANCE_WS_URL`) would be
+ * blocked by `wss://*.binance.com` alone. Include the exact configured origin (host + port) instead.
+ */
+function wsSource(url: string): string {
+  try {
+    const u = new URL(url)
+    return u.protocol === 'wss:' || u.protocol === 'ws:' ? `${u.protocol}//${u.host}` : ''
+  } catch { return '' }
+}
 const CSP = [
   "default-src 'self'",
   "script-src 'self' 'unsafe-inline'",
   "style-src 'self' 'unsafe-inline'",
   "img-src 'self' data:",
   // The dashboard talks to Binance directly for live prices (https REST + the price websocket).
-  "connect-src 'self' https://api.binance.com https://*.binance.com https://*.binance.vision wss://api.binance.com wss://*.binance.com wss://*.binance.vision ws://localhost:* ws://127.0.0.1:* http://localhost:* http://127.0.0.1:*",
+  [
+    "connect-src 'self'",
+    'https://api.binance.com https://*.binance.com https://*.binance.vision',
+    'wss://api.binance.com wss://*.binance.com wss://*.binance.vision',
+    wsSource(config.binanceWs),
+    'ws://localhost:* ws://127.0.0.1:* http://localhost:* http://127.0.0.1:*',
+  ].filter(Boolean).join(' '),
   "frame-ancestors 'none'",
   "base-uri 'none'",
   "form-action 'self'",
