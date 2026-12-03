@@ -15,6 +15,11 @@ describe('tunnel supervisor', () => {
     expect(restartDelay(4)).toBe(8_000)
     expect(restartDelay(10)).toBe(60_000)
     expect(restartDelay(100)).toBe(60_000)
+    // Unstable tunnel (never reached the 10-minute stability window): back off to 5 minutes.
+    expect(restartDelay(1, false)).toBe(5_000)
+    expect(restartDelay(4, false)).toBe(40_000)
+    expect(restartDelay(10, false)).toBe(300_000)
+    expect(restartDelay(100, false)).toBe(300_000)
   })
 
   test('nothing is started when TUNNEL is disabled', () => {

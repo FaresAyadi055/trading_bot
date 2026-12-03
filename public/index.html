@@ -83,13 +83,13 @@ function scheduleRender(){
   renderTimer=setTimeout(()=>{renderTimer=null;if(authed)render()},250);
 }
 function stopPrices(){
-  priceKey='';
+  priceKey='';priceRetry=0;
   if(priceReconnect){clearTimeout(priceReconnect);priceReconnect=null}
   const ws=priceWS;priceWS=null;
   if(ws){try{ws.close()}catch{}}
 }
 function connectPrices(syms,key){
-  if(!authed)return;
+  if(!authed||priceWS)return; // exactly one socket, and only while signed in
   const streams=syms.map(s=>s.toLowerCase()+'@miniTicker').join('/');
   let ws;
   try{ws=new WebSocket(wsBase()+'/stream?streams='+streams)}catch{schedulePrices(syms,key);return}
@@ -104,10 +104,11 @@ function connectPrices(syms,key){
     }catch{}
   };
   ws.onerror=()=>{try{ws.close()}catch{}};
-  ws.onclose=()=>{if(priceWS===ws)priceWS=null;schedulePrices(syms,key)};
+  // Only the live socket may reconnect. A late close from a replaced one must not spawn a second stream.
+  ws.onclose=()=>{if(priceWS!==ws)return;priceWS=null;schedulePrices(syms,key)};
 }
 function schedulePrices(syms,key){
-  if(!authed||priceReconnect)return;
+  if(!authed||priceWS||priceReconnect)return;
   if(heldSymbols().join(',')!==key)return; // refresh() will resubscribe to the new set
   const ms=Math.min(30000,1000*2**priceRetry++);
   priceReconnect=setTimeout(()=>{
@@ -121,7 +122,6 @@ function syncPrices(){
   if(!key){stopPrices();return}
   if(priceWS&&key===priceKey)return;
   stopPrices();
-  if(priceReconnect)return;
   priceKey=key;
   connectPrices(syms,key);
 }
@@ -129,13 +129,17 @@ async function refresh(){
   if(!authed&&booted)return; // the session ended: wait for an explicit sign-in
   try{
     [bots,status]=await Promise.all([api('GET','/bots'),api('GET','/status')]);
-    try{universe=await api('GET','/universe')}catch(e){if(e.message==='unauthorized')throw e;universe=null}
+    // Auth is known: open the price stream before the slower capital/details fetches. Previously this
+    // ran while `authed` was still false, so a reload with an open position connected nothing (no
+    // symbol = no stream) until the next 15s refresh — the dashboard looked frozen.
+    authed=true;
     syncPrices();
+    try{universe=await api('GET','/universe')}catch(e){if(e.message==='unauthorized')throw e;universe=null}
     try{capital=await api('GET','/capital');capErr=''}catch(e){if(e.message==='unauthorized')throw e;capital=null;capErr=e.message}
     for(const id of open){details[id]=await api('GET','/bots/'+id+'/transactions?limit=500')}
-    authed=true;booted=true;render();
+    booted=true;render();
   }catch(e){
-    if(e.message==='unauthorized'){authed=false;booted=true;render()}
+    if(e.message==='unauthorized'){authed=false;booted=true;stopPrices();render()}
     else console.error(e);
   }
 }
@@ -201,7 +205,8 @@ function universePanel(){
 }
 function botCard(b){
   const eq=mark(b),pnl=eq-b.initialCapital,pct=pnl/b.initialCapital*100;
-  const p=b.position,u=p?(prices[p.symbol]??b.lastPrice??p.entryFill)*p.qty-p.entryFill*p.qty:0;
+  const p=b.position,markPx=p?(prices[p.symbol]??b.lastPrice??p.entryFill):null,u=p?markPx*p.qty-p.entryFill*p.qty:0,stopPct=p&&p.stop>0&&markPx>0?(p.stop/markPx-1)*100:null;
+  const lt=b.lastTrade,tradePnl=p?u:(lt?lt.pnl:null),tradePct=p?(p.notional>0?u/p.notional*100:null):(lt?lt.pnlPct:null),tradeR=p?(p.riskUsdt>0?u/p.riskUsdt:null):(lt?lt.r:null);
   const pend=b.pendingActions.map(a=>`<span class="badge wait" title="waits for the trade to exit">${esc(a.type.replace('_',' '))} after exit <a href="#" data-act="cancel" data-id="${b.id}" data-type="${a.type}">✕</a></span>`).join(' ');
   const isOpen=open.has(b.id),txs=details[b.id]||[];
   let more='';
@@ -232,6 +237,7 @@ function botCard(b){
         ${b.assets.slice(0,8).map(a=>`<span class="badge ${b.tracking.paused.includes(a)?'wait':''}" title="${b.tracking.paused.includes(a)?'not pulled while the bot is in a trade':''}">${a.replace('USDT','')}</span>`).join('')}${b.assets.length>8?`<span class="badge">+${b.assets.length-8}</span>`:''} ${pend}</div>
       <div class="row">
         ${b.status==='active'?`<button data-act="deactivate" data-id="${b.id}">Deactivate…</button>`:`<button class="pri" data-act="activate" data-id="${b.id}">Activate</button>`}
+        ${b.position?`<button class="danger" data-act="exit" data-id="${b.id}">Exit now…</button>`:''}
         <button data-act="edit" data-id="${b.id}">Edit</button>
         <button data-act="download" data-id="${b.id}">JSON</button>
         <button data-act="toggle" data-id="${b.id}">${isOpen?'Hide':'Analytics'}</button>
@@ -243,7 +249,8 @@ function botCard(b){
       <div><div class="k">Total P/L</div><div class="v ${cls(pnl)}">${sgn(pnl)} (${sgn(pct)}%)</div></div>
       <div><div class="k">Cash</div><div class="v">${fmt(b.cash)}</div></div>
       <div><div class="k">Capital base</div><div class="v">${fmt(b.initialCapital)}</div></div>
-      <div><div class="k">Position</div><div class="v" style="font-size:14px">${p?`${p.symbol} ${SN[p.strategy]} (${p.strategy}) · ${fmt(p.qty,6)} @ ${fmt(p.entryFill,4)}<br><span class="${cls(u)}">${sgn(u)} unrealized</span> · stop ${fmt(p.stop,4)}${b.breakevenArmed?' · <span class="up" title="stop floored at net breakeven">BE</span>':''}${b.takeProfitPrice?` · TP ${fmt(b.takeProfitPrice,4)}`:''}`:b.pendingOrder?`${esc(b.pendingOrder.kind)} queued for ${b.pendingOrder.symbol} (${SN[b.pendingOrder.strategy]})`:'<span class="mut">flat</span>'}</div></div>
+      <div><div class="k">Position</div><div class="v" style="font-size:14px">${p?`${p.symbol} ${SN[p.strategy]} (${p.strategy}) · ${fmt(p.qty,6)} @ ${fmt(p.entryFill,4)}<br><span class="${cls(u)}">${sgn(u)} unrealized</span> · stop ${fmt(p.stop,4)}${stopPct==null?'':` <span class="${stopPct>=0?'dn':'mut'}" title="price has to fall ${fmt(Math.abs(stopPct),1)}% from ${fmt(markPx,4)} to reach the stop">(${sgn(stopPct,1)}%)</span>`}${b.breakevenArmed?' · <span class="up" title="stop floored at net breakeven">BE</span>':''}${b.takeProfitPrice?` · TP ${fmt(b.takeProfitPrice,4)}`:''}`:b.pendingOrder?`${esc(b.pendingOrder.kind)} queued for ${b.pendingOrder.symbol} (${SN[b.pendingOrder.strategy]})`:'<span class="mut">flat</span>'}</div></div>
+      <div><div class="k">${p?'Current trade P/L':'Last trade P/L'}</div><div class="v ${cls(tradePnl)}">${tradePnl==null?'–':`${sgn(tradePnl)}${tradePct==null?'':` <span style="font-size:12px">(${sgn(tradePct)}%)</span>`}`}</div><div class="mut" style="font-size:11px">${p?`${esc(p.symbol)}${tradeR==null?'':` · ${fmt(tradeR)}R`}`:lt?`${esc(lt.symbol||'')}${lt.exitReason?` · ${esc(lt.exitReason)}`:''} · ${timeAgo(lt.ts)}`:'no closed trades yet'}</div></div>
     </div>${more}</div>`;
 }
 function render(){
@@ -334,6 +341,9 @@ document.addEventListener('click',async(e)=>{
     else if(act==='activate'){await api('POST','/bots/'+id+'/activate');refresh()}
     else if(act==='deactivate')modal(`<h3 style="margin-top:0">Deactivate ${esc(b.name)}</h3><label>When</label><select id="w" style="width:100%"><option value="after_exit">After the current trade exits${b.position?'':' (flat → immediate)'}</option><option value="now">Now (closes any open position at market)</option></select>`,
       ()=>api('POST','/bots/'+id+'/deactivate',{when:dlg.querySelector('#w').value}),'Deactivate');
+    else if(act==='exit')modal(`<h3 style="margin-top:0">Exit ${esc(b.name)} now?</h3>
+      <p class="mut">Sends a market sell for the open <strong>${esc(b.position?.symbol||'')}</strong> position${b.position?` (${fmt(b.position.qty,6)} @ ${fmt(b.position.entryFill,4)})`:''}, cancels its resting stop-loss and books the real fill. This cannot be undone.</p>`,
+      ()=>api('POST','/bots/'+id+'/exit'),'Exit now');
     else if(act==='edit')modal(`<h3 style="margin-top:0">Edit ${esc(b.name)}</h3><label>Name</label><input id="n" value="${esc(b.name)}" style="width:100%"><label>Capital base (USDT) — applied when flat; an increase must fit the unallocated capital${room()}</label><input id="c" type="number" min="1" step="0.01" inputmode="decimal" value="${b.initialCapital}" style="width:100%">
       <div style="margin-top:14px;border-top:1px solid var(--line);padding-top:10px">
         <label style="display:flex;align-items:flex-start;gap:8px;cursor:pointer"><input id="be" type="checkbox" style="width:auto;margin-top:3px" ${b.breakeven?'checked':''}><span><strong>Stop-to-breakeven</strong><br><span class="mut" style="font-size:12px">After +0.5R of unrealized profit (or 50% of the way to the take-profit when one is set), move both stops to net breakeven (+0.15 ATR) and let them trail up from there. Applies to an open trade too.</span></span></label>

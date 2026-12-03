@@ -20,6 +20,8 @@ export interface TunnelStatus {
   restarts: number
   /** Exit code of the most recently exited cloudflared process. */
   lastExitCode: number | null
+  /** Last ERR/FTL line cloudflared printed (why the tunnel went down). */
+  lastError: string | null
 }
 
 export interface Tunnel extends TunnelStatus {
@@ -37,10 +39,17 @@ export function quickTunnelUrl(text: string): string | null {
   return /https:\/\/[a-z0-9-]+\.trycloudflare\.com/i.exec(text)?.[0] ?? null
 }
 
-/** Exponential back-off: 1s, 2s, 4s, … capped at one minute. */
-export function restartDelay(attempt: number): number {
-  return Math.min(60_000, 1000 * 2 ** Math.max(0, Math.min(attempt - 1, 6)))
+/**
+ * Exponential back-off: 1s, 2s, 4s, … capped at one minute after a stable run. While the tunnel keeps
+ * failing before it has been up for `STABLE_MS`, the cap is five minutes: quick tunnels are rate-limited
+ * per IP, so a 1-minute crash loop creates links faster than Cloudflare will hand them out.
+ */
+export function restartDelay(attempt: number, stable = true): number {
+  const base = Math.min(60_000, 1000 * 2 ** Math.max(0, Math.min(attempt - 1, 6)))
+  return stable ? base : Math.min(5 * 60_000, base * 5)
 }
+/** A run this long resets the back-off; shorter runs are treated as an unstable tunnel. */
+const STABLE_MS = 10 * 60_000
 
 async function sendTelegram(text: string) {
   if (!config.tunnelNotify) {
@@ -82,6 +91,8 @@ class Supervisor implements Tunnel {
   private currentState: TunnelState = 'starting'
   private restartCount = 0
   private exitCode: number | null = null
+  /** Last ERR/FTL line from the running (or most recently exited) cloudflared. */
+  private errorText: string | null = null
   /** Last URL we announced in this process; used to tell a new link from a reconnect. */
   private lastSentUrl: string | null = null
   /** When the current process first printed its URL (used to reset the back-off only after a stable run). */
@@ -108,6 +119,7 @@ class Supervisor implements Tunnel {
   get state() { return this.currentState }
   get restarts() { return this.restartCount }
   get lastExitCode() { return this.exitCode }
+  get lastError() { return this.errorText }
 
   start() { void this.run() }
 
@@ -148,9 +160,9 @@ class Supervisor implements Tunnel {
         void sendUrl(url, previous)
       })
 
-      // A tunnel that dies seconds after printing its URL is a crash loop: keep backing off instead
-      // of resetting to 1s and flooding Telegram with links that are already dead.
-      const stable = this.upAt !== null && Date.now() - this.upAt >= 60_000
+      // A tunnel that dies within 10 minutes is a crash loop: keep backing off instead of resetting
+      // to 1s and asking Cloudflare for a new quick-tunnel hostname every minute.
+      const stable = this.upAt !== null && Date.now() - this.upAt >= STABLE_MS
       this.upAt = null
       if (stable) attempt = 0
 
@@ -164,10 +176,12 @@ class Supervisor implements Tunnel {
       attempt++
       if (attempt >= 3 && !this.downAlerted) {
         this.downAlerted = true
-        void sendTelegram(`❗ Tunnel down\ncloudflared exited (code ${code}) and could not be reached again.\nThe app keeps retrying and will announce the URL when it reconnects.`)
+        const why = this.errorText ? `\nLast error: ${this.errorText}` : ''
+        void sendTelegram(`❗ Tunnel down\ncloudflared exited (code ${code}) and could not be reached again.${why}\nThe app keeps retrying and will announce the URL when it reconnects.`)
       }
-      const delay = restartDelay(attempt)
+      const delay = restartDelay(attempt, stable)
       console.warn(`[tunnel] cloudflared exited (code ${code}); restarting in ${Math.round(delay / 1000)}s (attempt ${attempt})`)
+      if (this.errorText) console.warn(`[tunnel] last error: ${this.errorText}`)
       await this.wait(delay)
     }
 
@@ -178,11 +192,13 @@ class Supervisor implements Tunnel {
 
   /** Run one cloudflared process to completion; `onUrl` fires once when its public URL is known. */
   private async runOnce(onUrl: (url: string) => void): Promise<number> {
+    this.errorText = null
     let child: ReturnType<typeof Bun.spawn>
     try {
       child = Bun.spawn([config.cloudflaredBin, ...this.opts.args], { stdin: 'inherit', stdout: 'pipe', stderr: 'pipe' })
     } catch (e) {
-      console.error(`[tunnel] could not start ${config.cloudflaredBin}: ${e instanceof Error ? e.message : e}`)
+      this.errorText = `could not start ${config.cloudflaredBin}: ${e instanceof Error ? e.message : e}`
+      console.error(`[tunnel] ${this.errorText}`)
       console.error('[tunnel] install cloudflared: https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/downloads/')
       this.stopped = true // a missing binary will not fix itself: do not spin
       return 1
@@ -195,6 +211,10 @@ class Supervisor implements Tunnel {
     let scan = ''
     const onOutput = (text: string) => {
       scan = (scan + text).slice(-4000)
+      // Keep the reason for a failure, so the restart log / Telegram / status can show it.
+      for (const line of text.split('\n')) {
+        if (/\b(ERR|FTL)\b/.test(line)) this.errorText = line.trim().slice(0, 400)
+      }
       if (seen) return
       let url: string | null = null
       if (this.opts.quick) url = quickTunnelUrl(scan)
@@ -263,7 +283,7 @@ export function startTunnel(opts: { echo?: boolean } = {}): Tunnel | null {
 export function tunnelStatus(): TunnelStatus | null {
   const t = globalThis.__tbTunnel
   if (!t) return null
-  return { state: t.state, url: t.url, restarts: t.restarts, lastExitCode: t.lastExitCode }
+  return { state: t.state, url: t.url, restarts: t.restarts, lastExitCode: t.lastExitCode, lastError: t.lastError }
 }
 
 /** Stop the running tunnel (used on shutdown). Safe to call when none is running. */

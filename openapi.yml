@@ -417,6 +417,16 @@ paths:
         '200': { description: Bot, content: { application/json: { schema: { $ref: '#/components/schemas/Bot' } } } }
         '404': { $ref: '#/components/responses/NotFound' }
         '409': { description: No market price available to close at, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+  /api/bots/{id}/exit:
+    post:
+      summary: Exit the open trade now at market (reason MANUAL)
+      description: Cancels the resting stop-loss, sends a market sell, books the real fill and leaves the bot flat (still active). Returns 502 if the sell could not be placed; the exit stays queued and is retried automatically.
+      parameters: [{ name: id, in: path, required: true, schema: { type: string } }]
+      responses:
+        '200': { description: Bot, content: { application/json: { schema: { $ref: '#/components/schemas/Bot' } } } }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { description: An order for this bot is already in flight, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+        '502': { description: The market sell failed; the position is still open and will be retried automatically, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
   /api/bots/{id}/pending/{type}:
     delete:
       summary: Cancel a scheduled action

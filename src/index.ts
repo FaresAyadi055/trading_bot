@@ -265,6 +265,14 @@ app.post('/api/bots/:id/deactivate', async (c) => {
   void flushNotifications()
   return c.json(botView(b))
 })
+/** Exit the open trade now: market sell (reason MANUAL), cancel its resting stop, book the real fill. */
+app.post('/api/bots/:id/exit', async (c) => {
+  const id = c.req.param('id')
+  await closeBotNow(id, 'MANUAL')
+  syncWorker()
+  void flushNotifications()
+  return c.json(botView(need(id)))
+})
 app.delete('/api/bots/:id/pending/:type', (c) => c.json(botView(cancelPending(c.req.param('id'), c.req.param('type')))))
 app.get('/api/bots/:id/transactions', (c) => {
   need(c.req.param('id'))
@@ -285,10 +293,16 @@ let shuttingDown = false
 function shutdown() {
   if (shuttingDown) return
   shuttingDown = true
+  const hadTunnel = !!globalThis.__tbTunnel
   try {
     try { stopTunnel() } catch (e) { console.error('[shutdown] tunnel', e) }
     globalThis.__tbWorker?.terminate()
-  } finally { process.exit(0) }
+  } finally {
+    // Give cloudflared time to act on SIGTERM. Exiting immediately can leave it orphaned, and the next
+    // start then runs a second quick tunnel from the same IP (Cloudflare rate-limits that).
+    if (hadTunnel) setTimeout(() => process.exit(0), 1500)
+    else process.exit(0)
+  }
 }
 
 if (!process.env.NO_WORKER) {

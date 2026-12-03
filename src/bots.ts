@@ -333,6 +333,8 @@ export function botView(b: BotRow) {
   const px = lock ? lastClose(lock) : null
   const equity = b.cash + (pos ? pos.qty * (px ?? pos.entryFill) : 0)
   const realized = db.query("SELECT COALESCE(SUM(pnl),0) AS p, COUNT(*) AS n FROM transactions WHERE bot_id=? AND action='SELL'").get(b.id) as any
+  const lastTrade = db.query("SELECT ts, symbol, pnl, pnl_pct, r_multiple, exit_reason FROM transactions WHERE bot_id=? AND action='SELL' ORDER BY id DESC LIMIT 1").get(b.id) as
+    { ts: number; symbol: string | null; pnl: number | null; pnl_pct: number | null; r_multiple: number | null; exit_reason: string | null } | null
   const bar = barIndex(lastClosedBar())
   const basis = b.cash + (pos?.notional ?? 0) // realised equity (open position at cost)
   const pulled = b.status === 'active' ? trackSet(b, st) : []
@@ -345,6 +347,7 @@ export function botView(b: BotRow) {
     takeProfitPct: b.tp_pct, takeProfitPrice: tpPx,
     breakeven: b.breakeven, breakevenArmed: beArmed, noCooldown: b.no_cooldown,
     initialCapital: b.initial_capital, cash: b.cash, equity, lastPrice: px, realizedPnl: realized.p, closedTrades: realized.n,
+    lastTrade: lastTrade ? { ts: lastTrade.ts, symbol: lastTrade.symbol, pnl: lastTrade.pnl, pnlPct: lastTrade.pnl_pct, r: lastTrade.r_multiple, exitReason: lastTrade.exit_reason } : null,
     position: pos ? { ...pos, strategyName: STRATEGY_NAME[pos.strategy] } : null,
     pendingOrder: st.pending ? { ...st.pending, strategyName: STRATEGY_NAME[st.pending.strategy] } : null,
     pendingActions: b.pending_action, createdAt: b.created_at, updatedAt: b.updated_at, lastProcessedBar: last,

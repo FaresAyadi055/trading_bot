@@ -155,10 +155,12 @@ also releases an active cooldown immediately (the counter is simply ignored and 
 3. The tunnel forwards to `http://127.0.0.1:3000`. A quick tunnel's URL changes on every run and has no uptime
    guarantee. For a stable hostname: `cp deploy/cloudflared.yml.example deploy/cloudflared.yml`, fill in the tunnel
    UUID / hostname, then set `TUNNEL_QUICK=false`.
-4. The app supervises cloudflared: if it exits, it is restarted with exponential back-off (1s → 60s). A quick tunnel
+4. The app supervises cloudflared: if it exits, it is restarted with exponential back-off (1s → 60s after a
+   stable run; up to 5min while it keeps failing, because quick tunnels are rate-limited per IP). A quick tunnel
    gets a new hostname, and Telegram receives **“Tunnel restarted — new URL”** with the new link and the dead one.
    A named tunnel keeps its hostname, so a restart is logged but not re-sent. `/api/status` exposes
-   `tunnel: { state, url, restarts, lastExitCode }` (`state` = `starting`/`up`/`down`/`stopped`).
+   `tunnel: { state, url, restarts, lastExitCode, lastError }` (`state` = `starting`/`up`/`down`/`stopped`);
+   `lastError` is cloudflared's last `ERR`/`FTL` line, also included in the “Tunnel down” alert.
 5. `TUNNEL_NOTIFY=false` keeps the tunnel but skips the Telegram message. `bun run tunnel` runs the tunnel
    standalone (without the app); do not use it while the app already runs with `TUNNEL=true`.
 
