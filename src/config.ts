@@ -85,6 +85,10 @@ export const config = {
   fetchDelayMs: Number(process.env.FETCH_DELAY_MS ?? 5000),
   /** How often resting stops are reconciled and the market-sell backstop is checked. */
   stopPollMs: Math.max(5, num(process.env.STOP_POLL_SECONDS, 15)) * 1000,
+  /** 1s price-feed cadence: stop / take-profit triggers while a position is open. */
+  priceTickMs: Math.max(200, num(process.env.PRICE_TICK_MS, 1000)),
+  /** A 1s feed tick older than this is ignored; the REST stop monitor is the fallback. */
+  feedStaleMs: Math.max(2_000, num(process.env.FEED_STALE_SECONDS, 5) * 1000),
   /** A market BUY whose price is more than this % above the reference price is refused (spot fill check). */
   maxEntrySlipPct: Math.max(0.05, num(process.env.MAX_ENTRY_SLIPPAGE_PCT, 1)),
   /** Cache lifetime of the account balance snapshot used by the capital ledger. */

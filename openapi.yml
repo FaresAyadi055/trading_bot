@@ -230,7 +230,8 @@ paths:
       description: |
         `symbolsTracked` = assets listed by an active bot; `symbolsPulled` = assets the worker actually fetches (a bot in a
         trade only needs its own asset); `symbolsPaused` = tracked but not pulled. Also returns `binanceBase` (public
-        market-data REST host) and `binanceWs` (Binance stream base the dashboard uses for live prices), `universe`
+        market-data REST host) and `binanceWs` (Binance stream base used by the dashboard and the 1s price feed),
+        `feed` (the 1s kline websocket: subscribed `symbols` while a position is open, `health`), `universe`
         (selection size, max, candidates, last refresh, scan progress, last error)
         and `strategy` (Donchian version). Live-version fields: `mode` (`live`|`test`), `exchange` (execution backend),
         `executionBase`, `auth` and `secure`. `tunnel` (when `TUNNEL=true`) reports the cloudflared supervisor:

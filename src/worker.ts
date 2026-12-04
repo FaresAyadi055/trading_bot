@@ -1,6 +1,7 @@
 // Bun Worker: the only place that talks to the Binance public REST API. It fetches closed 1h candles for the
 // symbols the main thread asks for, refreshes the dynamic universe twice a day, and posts the results back.
-// No websocket: one timer wakes the worker just after every 1h boundary, so it is idle in between.
+// No websocket in the worker (the 1s price feed lives in the main thread): one timer wakes the worker just after
+// every 1h boundary, so it is idle in between.
 //
 // REST budget (important on a Pi Zero 2W): a conservative weight limiter (<=1200 weight/min, Binance allows 6000),
 // request spacing, 429/418 Retry-After handling, one exchangeInfo / ticker call for the whole market, a 24h-volume

@@ -207,6 +207,30 @@ test('take-profit: the 15s monitor sells the position once the price reaches the
   expect(ex.free.BTC).toBeCloseTo(0, 8)
 })
 
+test('1s feed: a price tick queues the stop exit without waiting for the 15s monitor', async () => {
+  const bot = await create(1000)
+  pendingEntry(bot.id)
+  await m.live.executeBot(bot.id, T())
+  const pos = m.bots.loadState(bot.id).st.position!
+  const feed = await import('../src/feed')
+  const prices = new Map<string, number>()
+  feed.setPriceFeed({
+    sync() {}, price: (s: string) => prices.get(s) ?? null, tick: () => null,
+    health: () => 'healthy', symbols: () => ['BTCUSDT'], close() {},
+  })
+  try {
+    prices.set('BTCUSDT', pos.hardStop + 1)
+    expect(await m.live.priceTick(T())).toBe(false)
+    expect(m.bots.loadState(bot.id).st.position).not.toBeNull()
+
+    prices.set('BTCUSDT', pos.hardStop - 1)
+    expect(await m.live.priceTick(T())).toBe(true)
+    expect(m.bots.loadState(bot.id).st.position).toBeNull()
+    const sell = m.db.query("SELECT exit_reason FROM transactions WHERE bot_id=? AND action='SELL'").get(bot.id) as any
+    expect(sell.exit_reason).toBe('HARD_STOP')
+  } finally { feed.setPriceFeed(null) }
+})
+
 test('same symbol on two bots: a stop fill is booked once and never sells the other bot’s coins', async () => {
   const a = await create(500)
   const b = await create(500)

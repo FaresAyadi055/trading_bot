@@ -13,7 +13,8 @@ import { rt } from './runtime'
 import { getExchange, addPaperCapital } from './exchange'
 import { startTunnel, stopTunnel, tunnelStatus } from './tunnel'
 import { fetchFree, resetCapitalCache, snapshot } from './capital'
-import { closeBotNow, executeAll, monitorTick } from './live'
+import { closeBotNow, executeAll, monitorTick, priceTick } from './live'
+import { currentPriceFeed, startPriceFeed } from './feed'
 import * as M from './messages'
 import { skipStaleBars } from './runner'
 import { HttpError, parseCreate, parseUniverseConfig, parseUpdate, parseWhen } from './validate'
@@ -39,6 +40,20 @@ function syncWorker(force = false) {
     type: 'config', base: config.dataBase, delay: config.fetchDelayMs, tagsUrl: config.universeTagsUrl,
     symbols: workerSymbols(), force,
   })
+  syncPriceFeed() // the 1s websocket follows open positions only
+}
+/** Symbols with an open position: the 1s feed is only needed while a bot is actually in a trade. */
+function heldSymbols(): string[] {
+  const out = new Set<string>()
+  for (const b of listBots()) {
+    if (b.status !== 'active') continue
+    const { st } = loadState(b.id)
+    if (st.position) out.add(st.position.symbol)
+  }
+  return [...out].sort()
+}
+function syncPriceFeed() {
+  currentPriceFeed()?.sync(heldSymbols())
 }
 
 let universeReqId = 0
@@ -188,6 +203,7 @@ app.get('/api/status', (c) => {
   return c.json({
     now: Date.now(), nextBarAt: (Math.floor(Date.now() / BAR_MS) + 1) * BAR_MS, strategy: STRATEGY_VERSION,
     strategies: STRATEGY_NAME, regimeAnchor: P.regimeAnchor, binanceBase: config.dataBase, binanceWs: config.binanceWs, executionBase: config.executionBase, mode: config.mode, exchange: getExchange().name, live: rt.live,
+    feed: { symbols: currentPriceFeed()?.symbols() ?? [], health: currentPriceFeed()?.health() ?? 'down' },
     auth: c.get('auth'), secure: isSecureRequest(c),
     universe: { selected: uni.selected.length, max: uni.maxAssets, candidates: uni.candidates, updatedAt: uni.updatedAt, updatedBar: uni.updatedBar, progress: getMeta('universe_progress'), error: getMeta('universe_error') },
     symbolsTracked: tracked, symbolsPulled: pulled, symbolsPaused: tracked.filter((s) => !pulled.includes(s)),
@@ -295,6 +311,7 @@ function shutdown() {
   shuttingDown = true
   const hadTunnel = !!globalThis.__tbTunnel
   try {
+    try { currentPriceFeed()?.close() } catch (e) { console.error('[shutdown] feed', e) }
     try { stopTunnel() } catch (e) { console.error('[shutdown] tunnel', e) }
     globalThis.__tbWorker?.terminate()
   } finally {
@@ -311,6 +328,7 @@ if (!process.env.NO_WORKER) {
   // heartbeat; failures surface only through real requests (worker errors / order failures).
   for (const b of listBots()) if (b.status === 'active') skipStaleBars(b.id)
   syncUniverseToBots()
+  startPriceFeed() // 1s price feed for open positions (the 15s REST monitor stays the backstop)
   startWorker()
   process.once('SIGINT', shutdown)
   process.once('SIGTERM', shutdown)
@@ -319,8 +337,10 @@ if (!process.env.NO_WORKER) {
   // slot that fails stays due, so this also acts as the retry loop.
   setInterval(() => { try { refreshUniverse() } catch (e) { console.error('[universe]', e) } }, UNIVERSE_TICK_MS)
   void flushNotifications()
-  setInterval(() => void monitorTick().then(() => flushNotifications()).catch((e) => console.error('[monitor]', e)), config.stopPollMs)
-  void executeAll().catch((e) => console.error('[executeAll]', e)).finally(() => void flushNotifications())
+  setInterval(() => void monitorTick().then(() => { syncPriceFeed(); return flushNotifications() }).catch((e) => console.error('[monitor]', e)), config.stopPollMs)
+  // 1s websocket triggers while a position is open; the 15s monitor above stays the reconciliation backstop.
+  setInterval(() => void priceTick().then((hit) => { if (!hit) return; syncPriceFeed(); return flushNotifications() }).catch((e) => console.error('[priceTick]', e)), config.priceTickMs)
+  void executeAll().catch((e) => console.error('[executeAll]', e)).finally(() => { syncPriceFeed(); void flushNotifications() })
   console.log(`[boot] MODE=${config.mode} exchange=${getExchange().name} execution=${config.executionBase} data=${config.dataBase} url=${config.baseUrl}`)
 }
 

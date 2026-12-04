@@ -1,9 +1,9 @@
 # Lightweight Binance spot trading bot (live version)
 
 Trades a single **Donchian-40 / EMA200** breakout strategy ([`bot/BOT_SPEC.md`](bot/BOT_SPEC.md)) on 1-hour Binance
-spot candles with **real orders and a resting stop-loss on the exchange**. REST only (no websocket), state /
-persistence / transaction logs in `bun:sqlite`, Hono API + a client-side rendered dashboard. Designed to run on a
-Raspberry Pi Zero 2W (about 35 MB RSS).
+spot candles with **real orders and a resting stop-loss on the exchange**. REST for candles/universe, plus a 1s
+websocket price feed while a position is open (stop / take-profit triggers), state / persistence / transaction logs in
+`bun:sqlite`, Hono API + a client-side rendered dashboard. Designed to run on a Raspberry Pi Zero 2W (about 35 MB RSS).
 
 | `MODE` | Execution | Funds |
 |---|---|---|
@@ -40,8 +40,11 @@ bun run smoke               # end-to-end: app + worker against a mock Binance an
   on the live path.
 - **The stop-loss rests on Binance.** Right after a BUY the bot places a `STOP_LOSS` sell order (falling back to
   `STOP_LOSS_LIMIT` when the symbol rejects it) at `max(hardStop, trailStop − 0.75 ATR)`. It is cancelled and
-  re-placed whenever the trail ratchets. A price monitor (`STOP_POLL_SECONDS`) reconciles the order — it books an
-  exchange fill, recreates a missing stop, and keeps a market-sell backstop if the order could not be placed.
+  re-placed whenever the trail ratchets. While a position is open, a **1s kline websocket** (`@kline_1s`, one combined
+  stream per held symbol) feeds the stop / take-profit trigger, so the exit is queued within a second of the level
+  being crossed. A slower `STOP_POLL_SECONDS` monitor reconciles the resting order — it books an exchange fill,
+  recreates a missing stop, and keeps a market-sell backstop if the order could not be placed (and is also the
+  fallback when the socket is down).
 - **Capital ledger** (`src/capital.ts`, `GET /api/capital`, dashboard panel). The bots are sub-allocations of the real
   account: `unallocated = free USDT − Σ bot cash`, `allocated = Σ (bot cash + open position cost)`,
   `actual capital = free USDT + open position cost`. Creating a bot, raising its capital or activating it is refused
@@ -112,8 +115,8 @@ removes the old per-bot override flag; existing bots keep their capital but swit
 **Take-profit** (optional): a PnL threshold as a percentage of the entry capital. The dashboard shows a slider; the
 equity readout above it is the base capital (current cash while flat, the entry capital while in a trade) plus the
 selected PnL. The bot exits at market as soon as the position reaches that net target (the threshold is grossed up for
-the exit fee and slippage). Set it to 0 to disable. The threshold is checked intrabar by the 15s price monitor and again
-on every closed bar; editing it also applies to an open trade. **A take-profit also caps the stop:** the hard stop and
+the exit fee and slippage). Set it to 0 to disable. The threshold is checked intrabar by the 1s websocket price feed
+(with the 15s REST monitor as the fallback) and again on every closed bar; editing it also applies to an open trade. **A take-profit also caps the stop:** the hard stop and
 the initial/trail reference are tightened so the worst-case loss (stop distance + the 5× stop-slippage stress) cannot
 exceed the TP's net profit — a minimum 1:1 payoff. The cost gate is deliberately independent of the TP (it always
 measures the standard 2 ATR stop), so a tight TP is allowed; it simply makes the round trip a larger share of the
@@ -184,6 +187,8 @@ also releases an active cooldown immediately (the counter is simply ignored and 
 | `UNIVERSE_TAGS_URL` | Binance product metadata | `Monitoring` / `bStocks` tags for the universe filter; empty disables the tag layer |
 | `FETCH_DELAY_MS` | 5000 | wait after each 1h boundary before fetching |
 | `STOP_POLL_SECONDS` | 15 | resting-stop reconciliation + backstop period (min 5) |
+| `PRICE_TICK_MS` | 1000 | 1s websocket stop / take-profit trigger cadence while a position is open (min 200) |
+| `FEED_STALE_SECONDS` | 5 | ignore a 1s feed tick older than this and fall back to the REST monitor (min 2) |
 | `MAX_ENTRY_SLIPPAGE_PCT` | 1 | refuse a buy priced more than this above the reference |
 | `BALANCE_TTL_SECONDS` | 10 | balance cache for the dashboard / ledger view |
 | `TRUST_PROXY` | `1` with `TUNNEL=true`, else `0` | honour `X-Forwarded-*` / `CF-Connecting-IP` |

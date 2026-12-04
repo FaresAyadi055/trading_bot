@@ -16,6 +16,7 @@ import { applyLiveEntry, closePosition, rejectEntry, sizeEntry, takeProfitPrice 
 import { applyPending, getBot, listBots, loadState, need, saveBot, saveState, writeFx } from './bots'
 import { fetchBalances, ledger, snapshot } from './capital'
 import { getExchange, baseAsset, ExchangeError, type Fill, type OrderState } from './exchange'
+import { currentPriceFeed } from './feed'
 import * as M from './messages'
 import { notifyApiFailure } from './notify'
 import { P } from './params'
@@ -286,11 +287,59 @@ export async function executeAll(now = Date.now()) {
   }
 }
 
+/** Prices from the 1s feed when it is fresh for every symbol; null means fall back to REST. */
+function feedPrices(symbols: string[]): Record<string, number> | null {
+  const feed = currentPriceFeed()
+  if (!feed) return null
+  const out: Record<string, number> = {}
+  for (const s of symbols) {
+    const px = feed.price(s)
+    if (px == null || !(px > 0)) return null
+    out[s] = px
+  }
+  return out
+}
+
+type HeldPosition = NonNullable<ReturnType<typeof loadState>['st']['position']>
+
+/**
+ * Queue the stop / take-profit exit when `px` crossed a level. Re-reads the state right before writing, so a
+ * bar committed (or another trigger fired) while the price was fetched can never be overwritten. The stop wins
+ * when both levels are crossed. Returns true when an exit was queued.
+ */
+async function exitIfCrossed(id: string, seen: HeldPosition, px: number, now: number, source: string): Promise<boolean> {
+  if (busy.has(id)) return false
+  const bot = getBot(id)
+  if (!bot) return false
+  const stopCrossed = px <= seen.restingStop
+  const tp = takeProfitPrice(bot, seen)
+  const tpCrossed = tp != null && px >= tp
+  if (!stopCrossed && !tpCrossed) return false
+
+  const { st: cur, last } = loadState(id)
+  const pos = cur.position
+  if (!pos || pos.symbol !== seen.symbol || pos.entryTs !== seen.entryTs || cur.exitNow) return false
+  const tpNow = takeProfitPrice(bot, pos)
+  if (stopCrossed ? !(px <= pos.restingStop) : !(tpNow != null && px >= tpNow)) return false
+
+  const reason = stopCrossed ? (pos.ratcheted ? 'STOP' : 'HARD_STOP') : 'TAKE_PROFIT'
+  const t = barOpen(now)
+  cur.exitNow = { reason, bar: barIndex(t), t }
+  const fx = newFx()
+  fx.events.push({
+    ts: now, kind: 'exit_triggered', symbol: pos.symbol,
+    detail: stopCrossed ? `${source} price ${px} <= resting stop ${pos.restingStop}` : `${source} price ${px} >= take-profit ${tpNow}`,
+  })
+  tx(() => { saveState(id, cur, last); writeFx(id, fx) }) // persist the intent BEFORE the order: a crash cannot lose it
+  await executeBot(id, now).catch((e) => console.error(`[live] ${reason} sell`, id, e))
+  return true
+}
+
 let monitoring = false
 /**
- * Stop monitor. The resting order on Binance is the primary protection; this tick reconciles it (fill / cancel /
- * placement failure) and keeps a market-sell backstop when price is already through the stop. It also retries
- * sells that failed earlier.
+ * Slow stop monitor (`STOP_POLL_SECONDS`). The resting order on Binance is the primary protection; this tick
+ * reconciles it (fill / cancel / placement failure) and keeps a market-sell backstop. Prices come from the 1s
+ * feed when it is healthy and from REST otherwise. It also retries sells that failed earlier.
  */
 export async function monitorTick(now = Date.now()) {
   if (monitoring) return
@@ -306,51 +355,46 @@ export async function monitorTick(now = Date.now()) {
 
     const live = open.map((id) => ({ id, st: loadState(id).st })).filter((x) => x.st.position && !x.st.exitNow && !busy.has(x.id))
     if (!live.length) return
-    let prices: Record<string, number>
-    try { prices = await getExchange().prices([...new Set(live.map((x) => x.st.position!.symbol))]) } catch (e) {
-      notifyApiFailure('prices', M.msgApiFailed('Stop-monitor prices', errText(e)))
-      return
+    const symbols = [...new Set(live.map((x) => x.st.position!.symbol))]
+    let prices = feedPrices(symbols)
+    if (!prices) {
+      try { prices = await getExchange().prices(symbols) } catch (e) {
+        notifyApiFailure('prices', M.msgApiFailed('Stop-monitor prices', errText(e)))
+        return
+      }
     }
     for (const { id, st } of live) {
-      const seen = st.position!
-      const px = prices[seen.symbol]
+      const px = prices[st.position!.symbol]
       if (!(px > 0)) continue
-      if (busy.has(id)) continue // an order is already in flight for this bot
-
-      // Stop first: if a bar somehow crosses both levels, the protective side wins.
-      if (px <= seen.restingStop) {
-        // Re-read right before writing: the runner may have processed a bar while prices were fetched.
-        const { st: cur, last } = loadState(id)
-        const pos = cur.position
-        if (!pos || pos.symbol !== seen.symbol || pos.entryTs !== seen.entryTs || cur.exitNow) continue
-        if (!(px <= pos.restingStop)) continue
-        const t = barOpen(now)
-        cur.exitNow = { reason: pos.ratcheted ? 'STOP' : 'HARD_STOP', bar: barIndex(t), t }
-        const fx = newFx()
-        fx.events.push({ ts: now, kind: 'exit_triggered', symbol: pos.symbol, detail: `price ${px} <= resting stop ${pos.restingStop}` })
-        tx(() => { saveState(id, cur, last); writeFx(id, fx) }) // persist the intent BEFORE the order: a crash cannot lose it
-        await executeBot(id, now).catch((e) => console.error('[live] stop sell', id, e))
-        continue
-      }
-
-      // Take-profit: intrabar market exit once the price reaches the net PnL target.
-      const bot = getBot(id)
-      if (!bot) continue
-      const tp = takeProfitPrice(bot, seen)
-      if (tp == null || !(px >= tp)) continue
-      const { st: cur, last } = loadState(id)
-      const pos = cur.position
-      if (!pos || pos.symbol !== seen.symbol || pos.entryTs !== seen.entryTs || cur.exitNow) continue
-      const tpNow = takeProfitPrice(bot, pos)
-      if (tpNow == null || !(px >= tpNow)) continue
-      const t = barOpen(now)
-      cur.exitNow = { reason: 'TAKE_PROFIT', bar: barIndex(t), t }
-      const fx = newFx()
-      fx.events.push({ ts: now, kind: 'exit_triggered', symbol: pos.symbol, detail: `price ${px} >= take-profit ${tpNow}` })
-      tx(() => { saveState(id, cur, last); writeFx(id, fx) })
-      await executeBot(id, now).catch((e) => console.error('[live] take-profit sell', id, e))
+      await exitIfCrossed(id, st.position!, px, now, 'stop monitor')
     }
   } finally { monitoring = false }
+}
+
+let pricing = false
+/**
+ * Fast (1s) trigger check while a position is open: stop and take-profit fire on the websocket price, so the
+ * exit is queued a few seconds after the level is crossed instead of at the next 15s REST poll. Reconciliation
+ * stays on monitorTick; this path only reads the feed and asks the executor to sell when a level is crossed.
+ */
+export async function priceTick(now = Date.now()): Promise<boolean> {
+  if (pricing) return false
+  const feed = currentPriceFeed()
+  if (!feed || !feed.symbols().length) return false
+  pricing = true
+  let triggered = false
+  try {
+    for (const b of listBots()) {
+      if (b.status !== 'active') continue
+      const st = loadState(b.id).st
+      const pos = st.position
+      if (!pos || st.exitNow || busy.has(b.id)) continue
+      const px = feed.price(pos.symbol)
+      if (px == null || !(px > 0)) continue
+      if (await exitIfCrossed(b.id, pos, px, now, '1s feed')) triggered = true
+    }
+  } finally { pricing = false }
+  return triggered
 }
 
 /** API helper: sell the bot's position now (or drop its pending entry). Throws when the sell did not go through. */
