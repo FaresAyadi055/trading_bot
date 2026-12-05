@@ -52,7 +52,7 @@ components:
         initialStop: { type: number, description: 'entry - 2 ATR (capped by the take-profit when one is set)' }
         stop: { type: number, description: 'current trail stop (highest close - 2 ATR, never loosened)' }
         hardStop: { type: number, description: 'entry - 2 ATR (capped by the take-profit when one is set)' }
-        restingStop: { type: number, description: 'order resting on the exchange: max(hardStop, stop - 0.75 ATR)' }
+        restingStop: { type: number, description: 'order resting on the exchange: max(hardStop, stop) — the same level as the software trail' }
         stopOrderId: { type: string, nullable: true, description: exchange id of the resting stop order }
         stopOrderPlaced: { type: boolean, nullable: true }
         ratcheted: { type: boolean }

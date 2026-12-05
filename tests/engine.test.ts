@@ -115,7 +115,7 @@ test('sizing: every entry commits the whole cash allocation, with the 2 ATR stop
   expect(z.stopDist).toBeCloseTo(2 + 100 * 0.0005 * 5, 10)
 })
 
-test('trail: 2 ATR from the highest close, resting stop 0.75 ATR below', () => {
+test('trail: the exchange resting stop is the 2 ATR close trail', () => {
   const makeState = () => {
     const st = m.engine.newBotState(0)
     st.position = {
@@ -140,7 +140,7 @@ test('trail: 2 ATR from the highest close, resting stop 0.75 ATR below', () => {
   const ai = run()
   // the trail starts from entry (no breakeven floor) and never loosens
   expect(ai.position!.stop).toBeCloseTo(108, 10) // highestClose - 2 ATR
-  expect(ai.position!.restingStop).toBeCloseTo(107.25, 10) // stop - 0.75 ATR
+  expect(ai.position!.restingStop).toBeCloseTo(108, 10) // the order on the exchange is the same level
 })
 
 test('take-profit: intrabar exit at the net target', () => {
@@ -365,7 +365,7 @@ test('optional stop-to-breakeven: +0.5R floors both stops at net breakeven, then
   const off = make(false)
   m.engine.stepBot(off.bot, off.st, new Map([['BTCUSDT', bar(103, 104, 99)]]), END, m.types.newFx(), { now: Date.now(), fresh: true })
   expect(off.st.position!.stop).toBeCloseTo(101, 6) // 103 - 2 ATR
-  expect(off.st.position!.restingStop).toBeCloseTo(100.25, 6) // stop - 0.75 ATR
+  expect(off.st.position!.restingStop).toBeCloseTo(101, 6) // exchange stop == software trail
 
   // enabled: +0.67R arms the floor; both stops sit at net breakeven + 0.15 ATR
   const on = make(true)
@@ -374,18 +374,18 @@ test('optional stop-to-breakeven: +0.5R floors both stops at net breakeven, then
   expect(on.st.position!.stop).toBeCloseTo(be + 0.15, 6)
   expect(on.st.position!.restingStop).toBeCloseTo(be + 0.15, 6)
 
-  // the trail climbs above breakeven; the resting stop follows 0.75 ATR below it
+  // the trail climbs above breakeven; the resting stop follows the same trail
   m.engine.stepBot(on.bot, on.st, new Map([['BTCUSDT', bar(108, 110, 105)]]), END + BAR, m.types.newFx(), { now: Date.now(), fresh: true })
   expect(on.st.position!.stop).toBeCloseTo(106, 6) // 108 - 2 ATR
-  expect(on.st.position!.restingStop).toBeCloseTo(105.25, 6)
+  expect(on.st.position!.restingStop).toBeCloseTo(106, 6)
 
   // a pullback to the resting stop exits there (not at the old hard stop)
   const fx = m.types.newFx()
-  m.engine.stepBot(on.bot, on.st, new Map([['BTCUSDT', bar(105.5, 105.8, 105, 105.5)]]), END + 2 * BAR, fx, { now: Date.now(), fresh: true })
+  m.engine.stepBot(on.bot, on.st, new Map([['BTCUSDT', bar(106.1, 106.3, 105.8, 106.2)]]), END + 2 * BAR, fx, { now: Date.now(), fresh: true })
   expect(on.st.position).toBeNull()
   const sell = fx.tx.find((t: any) => t.action === 'SELL')!
   expect(sell.exit_reason).toBe('STOP')
-  expect(sell.price).toBeCloseTo(105.25 * (1 - 0.001 * 5), 6)
+  expect(sell.price).toBeCloseTo(106 * (1 - 0.001 * 5), 6)
   expect(sell.pnl).toBeGreaterThan(0)
 })
 

@@ -39,7 +39,7 @@ bun run smoke               # end-to-end: app + worker against a mock Binance an
   and books the actual fill (price, quantity, fee, exchange order id → `transactions.order_ref`). Nothing is simulated
   on the live path.
 - **The stop-loss rests on Binance.** Right after a BUY the bot places a `STOP_LOSS` sell order (falling back to
-  `STOP_LOSS_LIMIT` when the symbol rejects it) at `max(hardStop, trailStop − 0.75 ATR)`. It is cancelled and
+  `STOP_LOSS_LIMIT` when the symbol rejects it) at `max(hardStop, trailStop)`. It is cancelled and
   re-placed whenever the trail ratchets. While a position is open, a **1s kline websocket** (`@kline_1s`, one combined
   stream per held symbol) feeds the stop / take-profit trigger, so the exit is queued within a second of the level
   being crossed. A slower `STOP_POLL_SECONDS` monitor reconciles the resting order — it books an exchange fill,
@@ -128,7 +128,7 @@ resting exchange stop at **net breakeven + 0.15 ATR** (net breakeven is the exit
 after the exit fee and slippage). Without a take-profit the arm is **+0.5R** of unrealized profit, unchanged. With a
 take-profit the arm is **50% of the distance to the TP**, so the stop is protected before the target instead of after
 it. Until the trail climbs above that floor the exchange stop sits exactly at breakeven; after that the normal
-`trail − 0.75 ATR` rule takes over and the stop trails up. The dashboard exposes a checkbox next to the take-profit
+2 ATR trail takes over and the stop trails up. The dashboard exposes a checkbox next to the take-profit
 control; existing bots keep it disabled after the schema v8 migration, and editing it applies to an open trade too.
 Because the floor is persisted in the existing `stop`/`restingStop` fields, the live executor replaces the exchange stop
 automatically.
@@ -183,7 +183,7 @@ also releases an active cooldown immediately (the counter is simply ignored and 
 | `TEST_DB_RESET` | 0 | `1` = re-copy the live database and reset the paper account on boot (test mode) |
 | `BINANCE_BASE_URL` | `https://api.binance.com` | execution + account endpoint (live mode only) |
 | `BINANCE_DATA_URL` | `https://api.binance.com` | public candles / universe / paper prices (mainnet in both modes) |
-| `BINANCE_WS_URL` | `wss://stream.binance.com:9443` | public websocket base (dashboard live prices); mainnet in both modes |
+| `BINANCE_WS_URL` | `wss://stream.binance.com:9443` | public websocket base (1s stop feed while a position is open, dashboard live prices); mainnet in both modes |
 | `UNIVERSE_TAGS_URL` | Binance product metadata | `Monitoring` / `bStocks` tags for the universe filter; empty disables the tag layer |
 | `FETCH_DELAY_MS` | 5000 | wait after each 1h boundary before fetching |
 | `STOP_POLL_SECONDS` | 15 | resting-stop reconciliation + backstop period (min 5) |

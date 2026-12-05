@@ -14,7 +14,7 @@ export interface Position {
   initialStop: number      // entry - 2.0 ATR14 (capped by the take-profit when one is set)
   stop: number             // current trail stop (never loosened)
   hardStop: number         // entry - 2.0 ATR14 (capped by the take-profit when one is set)
-  restingStop: number      // level resting on Binance: max(hardStop, stop - 0.75 ATR)
+  restingStop: number      // level resting on Binance: max(hardStop, stop)
   stopOrderId?: string | null
   stopOrderPlaced?: number // stop price of the order currently resting on the exchange
   highestClose: number

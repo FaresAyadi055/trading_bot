@@ -34,8 +34,6 @@ export const P = {
     stopAtr: 2.0,
     hardStopAtr: 2.0,
     trailAtr: 2.0,
-    /** Resting stop = max(hardStop, trailStop - 0.75 ATR), refreshed every scan. */
-    restingTrailAtr: 0.75,
     /**
      * Optional per bot: floor both stops at net breakeven + `bufferAtr` ATR once the trade is protected. Without a
      * take-profit the arm is `atR` of the initial-stop distance; with one it is `tpArmFraction` of the TP distance.

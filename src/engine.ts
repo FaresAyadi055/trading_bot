@@ -251,8 +251,7 @@ function manage(bot: BotRow, st: BotState, fx: Fx, o: StepOpts, i: number, t: nu
 
   // Optional stop-to-breakeven: with a take-profit the arm is `tpArmFraction` of the way to it, so the stop is
   // protected before the target; without one it stays `atR` of unrealized R, measured on the initial-stop distance.
-  // Flooring the resting stop too is what makes it intrabar protection; once the trail climbs above
-  // breakeven + the ATR buffer, the normal `stop - 0.75 ATR` rule takes over and the stop trails up.
+  // The breakeven floor is part of `pos.stop`, so the exchange resting stop moves with it.
   const beArmed = bot.breakeven && (tp != null
     ? pos.highestHigh >= pos.entryFill + P.A.breakeven.tpArmFraction * (tp - pos.entryFill)
     : pos.maxUnrealizedR >= P.A.breakeven.atR)
@@ -261,7 +260,9 @@ function manage(bot: BotRow, st: BotState, fx: Fx, o: StepOpts, i: number, t: nu
   const trail = pos.highestClose - P.A.trailAtr * atr
   if (Number.isFinite(trail)) pos.stop = Math.max(pos.stop, trail)
   if (be != null) pos.stop = Math.max(pos.stop, be)
-  const resting = Math.max(pos.hardStop, pos.stop - P.A.restingTrailAtr * atr, be ?? -Infinity)
+  // The exchange stop is the software trail, not a looser copy of it: otherwise the resting order is the
+  // real strategy and the tighter `stop` is never allowed to exit the trade.
+  const resting = Math.max(pos.hardStop, pos.stop)
   if (Number.isFinite(resting) && resting > pos.restingStop) {
     pos.restingStop = resting
     pos.ratcheted = pos.restingStop > pos.hardStop

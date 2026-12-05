@@ -71,7 +71,7 @@ export const config = {
   /** Public market data (candles, symbol list, paper prices). Always mainnet. */
   dataBase,
   /**
-   * Public websocket base for the dashboard's live prices.
+   * Public websocket base for the 1s stop feed (open positions) and the dashboard's live prices.
    * `BINANCE_WS_URL` overrides it; otherwise Binance's stream host for mainnet data.
    */
   binanceWs: strip(process.env.BINANCE_WS_URL?.trim() || defaultWsBase),
