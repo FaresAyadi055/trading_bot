@@ -86,9 +86,12 @@ test('validation: hand-written parsing, capital and universe config', () => {
   expect(c.capital).toBe(100)
   expect(m.v.parseCreate({ capital: 100, takeProfitPct: 20 }).takeProfitPct).toBe(20)
   expect(m.v.parseCreate({ capital: 100, breakeven: true }).breakeven).toBe(true)
+  expect(m.v.parseCreate({ capital: 100, noTrailing: true }).noTrailing).toBe(true)
   expect(m.v.parseCreate({ capital: 100, noCooldown: true }).noCooldown).toBe(true)
+  expect(m.v.parseUpdate({ noTrailing: false }).noTrailing).toBe(false)
   expect(m.v.parseUpdate({ noCooldown: false }).noCooldown).toBe(false)
   expect(() => m.v.parseCreate({ capital: 100, breakeven: 'yes' })).toThrow()
+  expect(() => m.v.parseCreate({ capital: 100, noTrailing: 'yes' })).toThrow()
   expect(() => m.v.parseCreate({ capital: 100, noCooldown: 'yes' })).toThrow()
   expect(() => m.v.parseCreate({ capital: 100, takeProfitPct: 201 })).toThrow()
   expect(m.v.parseUpdate({ takeProfitPct: null }).takeProfitPct).toBeNull()
@@ -141,6 +144,47 @@ test('trail: the exchange resting stop is the 2 ATR close trail', () => {
   // the trail starts from entry (no breakeven floor) and never loosens
   expect(ai.position!.stop).toBeCloseTo(108, 10) // highestClose - 2 ATR
   expect(ai.position!.restingStop).toBeCloseTo(108, 10) // the order on the exchange is the same level
+})
+
+test('disable trailing: the stop stays at the initial level, the breakeven floor still applies', () => {
+  const bar = (close: number, high: number, low: number) => ({
+    symbol: 'BTCUSDT', t: END, open: close, high, low, close, volume: 1, ema200: 90, atr14: 1,
+    donchian40: 95, donchianLow40: 80, volRatio: 2, persistenceEr: 0.8, relReturn: 0.1, atrPctPctl: 0.5,
+    volumeUsdMedian: 1e9, dataOk: true, signalA: false,
+  })
+  const make = (noTrailing: boolean, breakeven: boolean) => {
+    const bot: any = {
+      id: 'nt', name: 'nt', assets: ['BTCUSDT'], initial_capital: 100, cash: 0, tp_pct: null,
+      breakeven, no_trailing: noTrailing, status: 'active', pending_action: [],
+    }
+    const st = m.engine.newBotState(0)
+    st.position = {
+      symbol: 'BTCUSDT', strategy: 'A', entryTs: END, entryFill: 100, qty: 1, notional: 100,
+      initialStop: 97, stop: 97, hardStop: 96.5, restingStop: 96.5, highestClose: 100, highestHigh: 100,
+      ratcheted: false, barsHeld: 1, riskUsdt: 3.5, maxUnrealizedR: 0, slip: 0.001,
+    }
+    return { bot, st }
+  }
+  const be = m.engine.breakevenPrice(make(false, false).st.position) + 0.15
+  const upBar = bar(108, 110, 100)
+
+  // trailing disabled and no breakeven: the stop never moves (a trail would be 108 - 2 ATR = 106)
+  const off = make(true, false)
+  m.engine.stepBot(off.bot, off.st, new Map([['BTCUSDT', upBar]]), END, m.types.newFx(), { now: Date.now(), fresh: true })
+  expect(off.st.position!.stop).toBeCloseTo(97, 6)
+  expect(off.st.position!.restingStop).toBeCloseTo(97, 6)
+
+  // trailing disabled but breakeven on: the stop may still move to the net-breakeven floor, not to the trail
+  const on = make(true, true)
+  m.engine.stepBot(on.bot, on.st, new Map([['BTCUSDT', upBar]]), END, m.types.newFx(), { now: Date.now(), fresh: true })
+  expect(on.st.position!.stop).toBeCloseTo(be, 6)
+  expect(on.st.position!.stop).toBeLessThan(106)
+  expect(on.st.position!.restingStop).toBeCloseTo(be, 6)
+
+  // the default (flag off) keeps trailing normally
+  const trailOn = make(false, false)
+  m.engine.stepBot(trailOn.bot, trailOn.st, new Map([['BTCUSDT', upBar]]), END, m.types.newFx(), { now: Date.now(), fresh: true })
+  expect(trailOn.st.position!.stop).toBeCloseTo(106, 6)
 })
 
 test('take-profit: intrabar exit at the net target', () => {

@@ -258,7 +258,9 @@ function manage(bot: BotRow, st: BotState, fx: Fx, o: StepOpts, i: number, t: nu
   const be = beArmed ? breakevenPrice(pos) + P.A.breakeven.bufferAtr * atr : null
 
   const trail = pos.highestClose - P.A.trailAtr * atr
-  if (Number.isFinite(trail)) pos.stop = Math.max(pos.stop, trail)
+  // The per-bot "disable trailing" flag keeps the stop at its initial level: the ATR trail is skipped, while the
+  // optional stop-to-breakeven floor below can still lift the stop to net breakeven.
+  if (!bot.no_trailing && Number.isFinite(trail)) pos.stop = Math.max(pos.stop, trail)
   if (be != null) pos.stop = Math.max(pos.stop, be)
   // The exchange stop is the software trail, not a looser copy of it: otherwise the resting order is the
   // real strategy and the tighter `stop` is never allowed to exit the trade.
@@ -273,7 +275,7 @@ function manage(bot: BotRow, st: BotState, fx: Fx, o: StepOpts, i: number, t: nu
   if (Number.isFinite(pctl) && pctl > P.kill.pctlMin) {
     if (rNow < P.kill.rNowMin) { closePosition(bot, st, fx, o, i, t, c * (1 - pos.slip), 'KILL'); return }
     const ks = c - P.kill.tightenAtr * atr
-    if (Number.isFinite(ks) && ks > pos.stop) {
+    if (!bot.no_trailing && Number.isFinite(ks) && ks > pos.stop) {
       pos.stop = ks
       pos.ratcheted = pos.stop > pos.initialStop
       inc(st.counters, 'killTighten')
@@ -283,7 +285,7 @@ function manage(bot: BotRow, st: BotState, fx: Fx, o: StepOpts, i: number, t: nu
     }
   }
   if (pos.barsHeld >= P.maxHoldBars) { closePosition(bot, st, fx, o, i, t, c * (1 - pos.slip), 'TIME'); return }
-  if (P.regime.tightenOnBear && st.regime.state === BEAR) {
+  if (P.regime.tightenOnBear && st.regime.state === BEAR && !bot.no_trailing) {
     const rs = c - P.regime.tightenAtrMult * atr
     if (Number.isFinite(rs) && rs > pos.stop) {
       pos.stop = rs

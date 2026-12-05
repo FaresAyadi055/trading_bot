@@ -1,4 +1,4 @@
-# AGENTS.md — project status, architecture and remaining tasks (Donchian-only, schema v14)
+# AGENTS.md — project status, architecture and remaining tasks (Donchian-only, schema v15)
 
 Read `README.md` first. Strategy + universe source of truth: `bot/BOT_SPEC.md` (Donchian-40 / EMA200, locked
 configuration). Keep this file current when you change anything.
@@ -34,7 +34,7 @@ bun run tunnel           # standalone tunnel (the app starts it automatically wh
 | Engine | `src/engine.ts` | `stepBot`: pipeline (regime → pause/cooldown → pending order at the open → manage position → scan → bookkeeping). Whole-cash sizing (the capital allocation is the risk budget) with the worst-case stop distance (hard stop + 5× stop slippage), fees, R accounting, protections, resting-stop ratchet, stagnation exit, time stop, optional take-profit (`takeProfitPrice`, net of exit fee/slip, intrabar `TAKE_PROFIT` exit). A take-profit also caps the initial/hard stops at its net unit profit (minimum 1:1 payoff); optional per-bot stop-to-breakeven (`breakevenPrice`; +0.5R of the initial-stop distance without a TP, 50% of the TP distance with one; floors both stops at net breakeven + 0.15 ATR, then trails up). The classic 1h ATR trail: 2 ATR initial/hard stop, 2 ATR trail from the highest close, and the same level as the exchange resting stop (`max(hardStop, stop)`), so the software trail and the live order cannot diverge. Pure function of (bot, state, rows). Two paths: **simulated** (unit tests) and `live` (`StepOpts.live`): the engine only decides; `applyLiveEntry` / `closePosition(..., real fill)` book what `live.ts` actually got from the exchange. |
 | Bot service | `src/bots.ts`, `src/validate.ts` | Create/edit/activate/deactivate/delete, wait-for-exit pending actions, views, JSON export, `neededSymbols()`, universe→bot snapshot sync, GC; hand-written request validation. Assets are no longer user-editable. |
 | Notifications | `src/messages.ts`, `src/summary.ts`, `src/notify.ts` | Messages are composed when the event happens and written to the `notifications` outbox in the same transaction as the bar; `flushNotifications` delivers and deletes them. Daily summary builder. |
-| Schema | `schema.sql`, `src/schema.ts`, `src/migrate.ts` | Locked schema v14 (`universe`, paper tables, `bots.tp_pct`, `bots.breakeven`, `bots.no_cooldown`; the old `bots.all_in` and `bots.trail_mode` flags were dropped), applied idempotently; v1–v13 databases are upgraded in place. The v14 migration drops `trail_mode` and the persisted 1s trail state. |
+| Schema | `schema.sql`, `src/schema.ts`, `src/migrate.ts` | Locked schema v15 (`universe`, paper tables, `bots.tp_pct`, `bots.breakeven`, `bots.no_trailing`, `bots.no_cooldown`; the old `bots.all_in` and `bots.trail_mode` flags were dropped), applied idempotently; v1–v14 databases are upgraded in place. The v14 migration drops `trail_mode` and the persisted 1s trail state; v15 adds the per-bot disable-trailing flag. |
 | Dashboard | `public/index.html` | Vanilla client-side rendering; sign-in exchanges the access token for an HttpOnly session cookie; LIVE/TEST badge, dynamic-universe panel (selection, max size, refresh), capital panel (`/api/capital`), live prices streamed directly from Binance's combined `miniTicker` websocket (`binanceWs` from `/api/status`; no REST price polling). No manual asset picker. |
 
 Recovery: all state is in SQLite (WAL). Every processed bar commits bot cash + `bot_state` + transactions + events +
@@ -75,6 +75,9 @@ everything it owns. `notifications` is a transient outbox.
   at 50% of the distance to the TP. The engine then floors both `stop` and `restingStop` at
   `breakevenPrice(pos) + 0.15 ATR`. The floor is a ratchet, so the exchange order is replaced and the stop continues to
   trail up normally once the trail is above the floor. Existing bots default to off (v8 migration).
+- **Optional disable trailing** (`bots.no_trailing`, v15): when on, the engine skips the 1h ATR trail, the kill-switch
+  tighten and the bear-regime tighten, so the stop stays at its initial level. The stop-to-breakeven floor still applies
+  when `breakeven` is on; a stop that has already trailed is never loosened. Existing bots keep trailing (default off).
 - **Per-bot cooldown override** (`bots.no_cooldown`, v12): when on, `closePosition` leaves the cooldown at 0 and the
   scan ignores an existing counter, so the next signal can enter immediately. Drawdown pause, rolling-loss cap and
   strategy degradation are unaffected; the dashboard shows the toggle in the create/edit dialog.

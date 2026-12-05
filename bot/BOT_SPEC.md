@@ -12,6 +12,7 @@
 | hard stop | **`entry − 2.0 × ATR14`**, resting intrabar; capped so hard-stop + 5× slip ≤ TP net profit (1:1) | The sizing distance is the realized risk budget |
 | resting stop ratchet | **`max(hardStop, trailStop)`**, updated each scan | The exchange order is the same level as the software trail, so it cannot exit earlier or later than the strategy |
 | trail | **`highest close − 2.0 × ATR14`** | The 1h ATR trail; never loosens |
+| disable trailing | **optional, off by default**: skip the trail (and kill-switch/bear-regime tighten); the stop stays at the initial level. The stop-to-breakeven floor still applies when enabled | Locks the risk at the entry stop while allowing a breakeven floor |
 | trail exit | **same** | Keep |
 | stop-to-breakeven | **optional, off by default**: without a TP, after `maxUnrealizedR ≥ 0.5R`; with one, at 50% of the distance to the TP; floor both stops at net breakeven + 0.15 ATR | Protects a winner without waiting for the bar close |
 | time stop | **`barsHeld ≥ 48`** (keep) | Safety valve only |

@@ -5,7 +5,7 @@ import { newBotState, newDay } from './engine'
 import { barIndex } from './time'
 import type { BotState, Position } from './types'
 
-export const SCHEMA_VERSION = 14
+export const SCHEMA_VERSION = 15
 
 export function migrate(db: Database, from: number): void {
   if (from < 2) v1ToV2(db)
@@ -21,6 +21,7 @@ export function migrate(db: Database, from: number): void {
   if (from < 12) v11ToV12(db)
   if (from < 13) v12ToV13(db)
   if (from < 14) v13ToV14(db)
+  if (from < 15) v14ToV15(db)
   db.query("INSERT INTO meta(key,value) VALUES('schema_version',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value").run(String(SCHEMA_VERSION))
 }
 
@@ -232,4 +233,14 @@ function v13ToV14(db: Database) {
       } catch { /* malformed: leave it to the operator */ }
     }
   })()
+}
+
+/**
+ * v15 (optional disable trailing): per-bot flag that keeps the stop at its initial level instead of ratcheting it
+ * with the 1h ATR trail. The optional stop-to-breakeven floor still applies, so an enabled trade can still move to
+ * net breakeven; existing bots keep trailing (the default is off).
+ */
+function v14ToV15(db: Database) {
+  const has = db.query("SELECT 1 FROM pragma_table_info('bots') WHERE name='no_trailing'").get()
+  if (!has) db.exec('ALTER TABLE bots ADD COLUMN no_trailing INTEGER NOT NULL DEFAULT 0')
 }

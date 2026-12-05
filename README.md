@@ -133,6 +133,12 @@ control; existing bots keep it disabled after the schema v8 migration, and editi
 Because the floor is persisted in the existing `stop`/`restingStop` fields, the live executor replaces the exchange stop
 automatically.
 
+**Disable trailing** (optional, per bot): when enabled, the close-based 2 ATR trail is skipped and the stop stays at its
+initial level (the same level as the hard stop). The optional stop-to-breakeven floor still applies, so with both
+enabled the stop can move to net breakeven and no further; the volatility kill switch stops tightening the stop as
+well. The checkbox can be changed on an open trade; enabling it does not loosen a stop that has already trailed
+(stops never loosen). Existing bots keep the normal trail after the schema v15 migration.
+
 **Cooldown** (per bot, on by default): after an exit the bot waits 6–48 bars (longer after a stop or a losing streak)
 before it may open a new trade. The **Disable cooldown** checkbox in the create/edit dialog removes that pause; the
 account-level protections (10% cash-drawdown pause, rolling-loss cap, strategy degradation) still apply. Disabling it

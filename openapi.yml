@@ -50,7 +50,7 @@ components:
         qty: { type: number }
         notional: { type: number }
         initialStop: { type: number, description: 'entry - 2 ATR (capped by the take-profit when one is set)' }
-        stop: { type: number, description: 'current trail stop (highest close - 2 ATR, never loosened)' }
+        stop: { type: number, description: 'current stop (highest close - 2 ATR, never loosened; stays at the initial level when trailing is disabled)' }
         hardStop: { type: number, description: 'entry - 2 ATR (capped by the take-profit when one is set)' }
         restingStop: { type: number, description: 'order resting on the exchange: max(hardStop, stop) — the same level as the software trail' }
         stopOrderId: { type: string, nullable: true, description: exchange id of the resting stop order }
@@ -70,6 +70,7 @@ components:
         takeProfitPrice: { type: number, nullable: true, description: 'take-profit trigger price of the open position (null when flat or disabled)' }
         breakeven: { type: boolean, description: 'optional stop-to-breakeven: after +0.5R of unrealized profit (or 50% of the distance to the TP when one is set), floor both stops at net breakeven + 0.15 ATR, then trail up' }
         breakevenArmed: { type: boolean, description: 'true when the open position has reached the breakeven trigger and the stops are floored at net breakeven' }
+        noTrailing: { type: boolean, description: 'true = keep the stop at its initial level instead of trailing it; the breakeven floor still applies when enabled' }
         noCooldown: { type: boolean, description: 'true = skip the post-exit cooldown (new entries are not blocked after a stop/loss)' }
         initialCapital: { type: number, description: USDT capital base }
         cash: { type: number }
@@ -352,6 +353,7 @@ paths:
                 active: { type: boolean, default: true }
                 takeProfitPct: { type: number, minimum: 0, maximum: 200, description: 'optional auto-exit when the position reaches this PnL (% of entry capital); 0 = disabled' }
                 breakeven: { type: boolean, default: false, description: 'optional: floor both stops at net breakeven after +0.5R of unrealized profit (or 50% of the TP distance), then trail up' }
+                noTrailing: { type: boolean, default: false, description: 'optional: lock the stop at its initial level instead of trailing it; the breakeven floor (if enabled) still applies' }
                 noCooldown: { type: boolean, default: false, description: 'optional: skip the post-exit cooldown so the bot can re-enter on the next signal' }
       responses:
         '201': { description: Created, content: { application/json: { schema: { $ref: '#/components/schemas/Bot' } } } }
@@ -383,6 +385,7 @@ paths:
                 capital: { type: number }
                 takeProfitPct: { type: number, nullable: true, minimum: 0, maximum: 200, description: 'change/disable (0 or null) the take-profit threshold; applies to an open trade too' }
                 breakeven: { type: boolean, description: 'enable/disable the stop-to-breakeven floor; applies to an open trade too' }
+                noTrailing: { type: boolean, description: 'enable/disable the ATR trailing stop (a stop that already trailed stays where it is); the breakeven floor still applies' }
                 noCooldown: { type: boolean, description: 'enable/disable the post-exit cooldown; disabling it also releases an active cooldown immediately' }
       responses:
         '200': { description: Updated, content: { application/json: { schema: { $ref: '#/components/schemas/Bot' } } } }

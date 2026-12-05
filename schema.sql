@@ -1,4 +1,4 @@
--- LOCKED DATABASE SCHEMA (version 14) -- bun:sqlite
+-- LOCKED DATABASE SCHEMA (version 15) -- bun:sqlite
 -- Applied idempotently at startup (src/schema.ts). Do not change without a migration (src/migrate.ts).
 -- v1 -> v2 (strategy rewrite: Donchian + VCEB spec, any Binance USDT asset):
 --   + bot_state       one account/position/regime state row per bot (replaces bot_asset_state)
@@ -38,6 +38,9 @@
 -- v13 -> v14 (classic-only stop model):
 --   - bots.trail_mode   removed; the 1h ATR trail is the only stop model
 --   - bot_state.position.trail / atrAtEntry   removed from persisted positions
+-- v14 -> v15 (optional disable trailing):
+--   + bots.no_trailing  1 = keep the stop at its initial level (no trail / kill-switch tighten);
+--                       the stop-to-breakeven floor still applies when bots.breakeven is on
 -- Scaling tables: bots, bot_state (1 row / bot), transactions, events (capped per bot).
 -- Every bot-owned table references bots(id) ON DELETE CASCADE, so deleting a bot removes its footprint.
 -- Exception: notifications is a transient outbox (rows are deleted once delivered or after 24h).
@@ -78,6 +81,7 @@ CREATE TABLE IF NOT EXISTS bots (
   tp_pct          REAL,                       -- optional take-profit threshold in % of entry capital (NULL/0 = off)
   breakeven       INTEGER NOT NULL DEFAULT 0, -- 1 = floor both stops at net breakeven after 0.5R of unrealized profit
   no_cooldown     INTEGER NOT NULL DEFAULT 0, -- 1 = skip the post-exit cooldown (entries are not blocked after a loss)
+  no_trailing     INTEGER NOT NULL DEFAULT 0, -- 1 = keep the stop at its initial level; the breakeven floor (if on) still applies
   status          TEXT    NOT NULL CHECK (status IN ('active','inactive')),
   pending_action  TEXT,                 -- JSON array of actions waiting for the trade to exit
   created_at      INTEGER NOT NULL,
@@ -168,4 +172,4 @@ CREATE TABLE IF NOT EXISTS paper_orders (
   created_at INTEGER NOT NULL
 ) WITHOUT ROWID;
 
-INSERT OR IGNORE INTO meta (key, value) VALUES ('schema_version', '14');
+INSERT OR IGNORE INTO meta (key, value) VALUES ('schema_version', '15');
