@@ -72,7 +72,7 @@ async function api(method,path,body){
   }
   return j;
 }
-// Live prices stream straight from Binance over a websocket (never proxied through the Hono server),
+// Live prices stream straight from Binance over a websocket (never proxied through this server),
 // so the dashboard does not poll `ticker/price` every refresh. One combined miniTicker stream for
 // the assets currently held; it re-subscribes when the set of positions changes.
 let priceWS=null,priceKey='',priceRetry=0,priceReconnect=null,renderTimer=null;

@@ -1,7 +1,7 @@
-import { Hono } from 'hono'
+import { App, type Ctx } from './http'
 import { BAR_MS, config } from './config'
 import { db, getMeta, setMeta } from './db'
-import { apiRateLimit, authMiddleware, httpsGuard, isSecureRequest, loginWithToken, logout, securityHeaders, type AppEnv } from './security'
+import { apiRateLimit, authMiddleware, httpsGuard, isSecureRequest, loginWithToken, logout, securityHeaders } from './security'
 import {
   activate, botView, cancelPending, createBot, deactivate, deleteBot, exportBot, gcMarketData, getBot, listBots, need,
   loadState, neededSymbols, referencedSymbols, syncUniverseToBots, updateBot,
@@ -24,7 +24,7 @@ import {
 } from './universe_store'
 import { universeLooksBroken, universeSlotAt, type UniverseRow } from './universe'
 
-const app = new Hono<AppEnv>()
+const app = new App()
 
 // ---- worker wiring (Binance REST fetching lives in the worker) ----
 declare global { var __tbWorker: Worker | undefined }
@@ -170,7 +170,7 @@ async function freeOrFail(): Promise<number> {
 const lockedNow = (id: string) => { const { st } = loadState(id); return st.position?.symbol ?? st.pending?.symbol ?? null }
 
 // ---- auth / HTTP hardening ----
-const body = async (c: any) => { try { return await c.req.json() } catch { return {} } }
+const body = async (c: Ctx): Promise<any> => { try { return await c.req.json() } catch { return {} } }
 app.use('*', securityHeaders)
 app.use('*', httpsGuard)
 app.use('/api/*', apiRateLimit)
@@ -179,7 +179,7 @@ app.post('/api/session', async (c) => loginWithToken(c, (await body(c)).token))
 app.delete('/api/session', (c) => logout(c))
 app.use('/api/*', authMiddleware)
 app.onError((err, c) => {
-  if (err instanceof HttpError) return c.json(err.issues ? { error: err.message, issues: err.issues } : { error: err.message }, err.status as any)
+  if (err instanceof HttpError) return c.json(err.issues ? { error: err.message, issues: err.issues } : { error: err.message }, err.status)
   if (err instanceof SyntaxError) return c.json({ error: 'invalid JSON body' }, 400)
   console.error(err)
   return c.json({ error: 'internal_error' }, 500)
@@ -204,7 +204,7 @@ app.get('/api/status', (c) => {
     now: Date.now(), nextBarAt: (Math.floor(Date.now() / BAR_MS) + 1) * BAR_MS, strategy: STRATEGY_VERSION,
     strategies: STRATEGY_NAME, regimeAnchor: P.regimeAnchor, binanceBase: config.dataBase, binanceWs: config.binanceWs, executionBase: config.executionBase, mode: config.mode, exchange: getExchange().name, live: rt.live,
     feed: { symbols: currentPriceFeed()?.symbols() ?? [], health: currentPriceFeed()?.health() ?? 'down' },
-    auth: c.get('auth'), secure: isSecureRequest(c),
+    auth: c.auth, secure: isSecureRequest(c),
     universe: { selected: uni.selected.length, max: uni.maxAssets, candidates: uni.candidates, updatedAt: uni.updatedAt, updatedBar: uni.updatedBar, progress: getMeta('universe_progress'), error: getMeta('universe_error') },
     symbolsTracked: tracked, symbolsPulled: pulled, symbolsPaused: tracked.filter((s) => !pulled.includes(s)),
     workerLastCycle: Number(getMeta('worker_last_cycle') ?? 0) || null, workerError: getMeta('worker_error'),
@@ -226,7 +226,7 @@ app.post('/api/universe/refresh', (c) => {
   return c.json({ started }, started ? 202 : 409)
 })
 app.get('/api/capital', async (c) => {
-  try { return c.json(await snapshot(c.req.query('fresh') === '1')) }
+  try { return c.json(await snapshot(c.query('fresh') === '1')) }
   catch (e) { throw new HttpError(503, `binance_unavailable: ${e instanceof Error ? e.message : e}`) }
 })
 /** Paper mode only: credit fake USDT to the simulated account (dashboard "Add test capital"). */
@@ -249,9 +249,9 @@ app.post('/api/bots', async (c) => {
   syncWorker()
   return c.json(botView(bot), 201)
 })
-app.get('/api/bots/:id', (c) => c.json(botView(need(c.req.param('id')))))
+app.get('/api/bots/:id', (c) => c.json(botView(need(c.param('id')))))
 app.patch('/api/bots/:id', async (c) => {
-  const id = c.req.param('id')
+  const id = c.param('id')
   const cur = need(id)
   const input = parseUpdate(await body(c))
   const free = rt.live && input.capital != null && input.capital > cur.initial_capital ? await freeOrFail() : undefined
@@ -261,21 +261,21 @@ app.patch('/api/bots/:id', async (c) => {
   return c.json(botView(b))
 })
 app.delete('/api/bots/:id', async (c) => {
-  const when = parseWhen(c.req.query('when'))
-  if (rt.live && when === 'now') await closeBotNow(c.req.param('id'))
-  const r = deleteBot(c.req.param('id'), when)
+  const when = parseWhen(c.query('when'))
+  if (rt.live && when === 'now') await closeBotNow(c.param('id'))
+  const r = deleteBot(c.param('id'), when)
   if (r === 'deleted') { gcMarketData(); syncWorker(); void flushNotifications() }
   return c.json({ result: r }, r === 'deleted' ? 200 : 202)
 })
 app.post('/api/bots/:id/activate', async (c) => {
-  const id = c.req.param('id')
+  const id = c.param('id')
   const free = rt.live && need(id).status === 'inactive' ? await freeOrFail() : undefined
   const b = activate(id, free); syncWorker(); void flushNotifications(); return c.json(botView(b))
 })
 app.post('/api/bots/:id/deactivate', async (c) => {
   const when = parseWhen(await body(c))
-  if (rt.live && when === 'now') await closeBotNow(c.req.param('id'))
-  const b = deactivate(c.req.param('id'), when)
+  if (rt.live && when === 'now') await closeBotNow(c.param('id'))
+  const b = deactivate(c.param('id'), when)
   gcMarketData()
   syncWorker()
   void flushNotifications()
@@ -283,22 +283,22 @@ app.post('/api/bots/:id/deactivate', async (c) => {
 })
 /** Exit the open trade now: market sell (reason MANUAL), cancel its resting stop, book the real fill. */
 app.post('/api/bots/:id/exit', async (c) => {
-  const id = c.req.param('id')
+  const id = c.param('id')
   await closeBotNow(id, 'MANUAL')
   syncWorker()
   void flushNotifications()
   return c.json(botView(need(id)))
 })
-app.delete('/api/bots/:id/pending/:type', (c) => c.json(botView(cancelPending(c.req.param('id'), c.req.param('type')))))
+app.delete('/api/bots/:id/pending/:type', (c) => c.json(botView(cancelPending(c.param('id'), c.param('type')))))
 app.get('/api/bots/:id/transactions', (c) => {
-  need(c.req.param('id'))
-  const limit = Math.max(1, Math.min(Number(c.req.query('limit') ?? 200) || 200, 1000))
-  const before = Number(c.req.query('before') ?? 0) || Number.MAX_SAFE_INTEGER
-  return c.json(db.query('SELECT * FROM transactions WHERE bot_id=? AND id<? ORDER BY id DESC LIMIT ?').all(c.req.param('id'), before, limit))
+  need(c.param('id'))
+  const limit = Math.max(1, Math.min(Number(c.query('limit') ?? 200) || 200, 1000))
+  const before = Number(c.query('before') ?? 0) || Number.MAX_SAFE_INTEGER
+  return c.json(db.query('SELECT * FROM transactions WHERE bot_id=? AND id<? ORDER BY id DESC LIMIT ?').all(c.param('id'), before, limit))
 })
-app.get('/api/bots/:id/events', (c) => { need(c.req.param('id')); return c.json(db.query('SELECT * FROM events WHERE bot_id=? ORDER BY id DESC LIMIT 200').all(c.req.param('id'))) })
+app.get('/api/bots/:id/events', (c) => { need(c.param('id')); return c.json(db.query('SELECT * FROM events WHERE bot_id=? ORDER BY id DESC LIMIT 200').all(c.param('id'))) })
 app.get('/api/bots/:id/export', (c) => {
-  const id = c.req.param('id')
+  const id = c.param('id')
   return new Response(JSON.stringify(exportBot(id), null, 2), {
     headers: { 'content-type': 'application/json', 'content-disposition': `attachment; filename="bot-${id}.json"` },
   })

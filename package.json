@@ -8,9 +8,6 @@
     "tunnel": "bun run scripts/tunnel.ts",
     "parity": "bun tests/parity/parity.ts"
   },
-  "dependencies": {
-    "hono": "^4.13.16"
-  },
   "devDependencies": {
     "@types/bun": "latest",
     "typescript": "^7.0.2"

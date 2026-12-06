@@ -1,7 +1,5 @@
 import { createHmac, timingSafeEqual } from 'node:crypto'
-import type { Context, MiddlewareHandler } from 'hono'
-import { getCookie, setCookie, deleteCookie } from 'hono/cookie'
-import { getConnInfo } from 'hono/bun'
+import type { Ctx, Middleware } from './http'
 import { config } from './config'
 
 /**
@@ -82,16 +80,16 @@ export class RateLimiter {
 const authFailures = new RateLimiter(config.authRateLimitWindowMs, config.authRateLimitMax, config.authRateLimitBlockMs)
 const apiRequests = new RateLimiter(config.apiRateLimitWindowMs, config.apiRateLimitMax, 0)
 
-const rateLimited = (c: Context, retryAfter: number, scope: 'api' | 'auth') => {
+const rateLimited = (c: Ctx, retryAfter: number, scope: 'api' | 'auth') => {
   const seconds = Math.max(1, Math.ceil(retryAfter))
-  c.header('retry-after', String(seconds))
+  c.setHeader('retry-after', String(seconds))
   return c.json({ error: 'rate_limited', scope, retryAfter: seconds }, 429)
 }
 
-export const apiRateLimit: MiddlewareHandler = async (c, next) => {
+export const apiRateLimit: Middleware = async (c, next) => {
   const r = apiRequests.take(clientIp(c))
   if (!r.allowed) return rateLimited(c, r.retryAfter, 'api')
-  await next()
+  return next()
 }
 
 // ---- transport / proxy helpers -------------------------------------------------------------
@@ -110,42 +108,40 @@ const privateIp = (ip: string): boolean => {
 }
 
 /** Peer address, or null for in-process requests (tests) where Bun cannot report it. */
-const remoteAddress = (c: Context): string | null => {
-  try { return getConnInfo(c).remote.address ?? null } catch { return null }
-}
+const remoteAddress = (c: Ctx): string | null => c.remoteAddress
 
 /**
  * Forwarded headers are only trustworthy when they come from the local tunnel/proxy. With
  * HOST=0.0.0.0 a LAN client could otherwise forge CF-Connecting-IP / X-Forwarded-Proto.
  * In-process requests (tests) have no peer address, so they keep the old behaviour.
  */
-const trustedForwarded = (c: Context): boolean => {
+const trustedForwarded = (c: Ctx): boolean => {
   if (!config.trustProxy) return false
   const remote = remoteAddress(c)
   return remote === null || loopbackIp(remote)
 }
 
 /** Best-effort client IP. Forwarded headers are only honoured from the local proxy. */
-export function clientIp(c: Context): string {
+export function clientIp(c: Ctx): string {
   const remote = remoteAddress(c)
   if (trustedForwarded(c)) {
-    const cf = c.req.header('cf-connecting-ip')
+    const cf = c.reqHeader('cf-connecting-ip')
     if (cf) return cf.split(',')[0].trim()
-    const xff = c.req.header('x-forwarded-for')
+    const xff = c.reqHeader('x-forwarded-for')
     if (xff) return xff.split(',')[0].trim()
-    const real = c.req.header('x-real-ip')
+    const real = c.reqHeader('x-real-ip')
     if (real) return real.trim()
   }
   return remote ?? 'unknown'
 }
 
 /** True when the request reached the app over TLS (directly or through a trusted proxy). */
-export function isSecureRequest(c: Context): boolean {
-  if (new URL(c.req.url).protocol === 'https:') return true
+export function isSecureRequest(c: Ctx): boolean {
+  if (c.url.protocol === 'https:') return true
   if (!trustedForwarded(c)) return false
-  const proto = (c.req.header('x-forwarded-proto') ?? '').split(',')[0].trim().toLowerCase()
+  const proto = (c.reqHeader('x-forwarded-proto') ?? '').split(',')[0].trim().toLowerCase()
   if (proto === 'https') return true
-  const visitor = c.req.header('cf-visitor')
+  const visitor = c.reqHeader('cf-visitor')
   if (visitor) {
     try {
       if (JSON.parse(visitor)?.scheme === 'https') return true
@@ -158,11 +154,11 @@ export function isSecureRequest(c: Context): boolean {
  * Local access: loopback or a private LAN address. Plain HTTP is accepted here (the token never
  * leaves the home network); requests from public addresses still get HTTPS enforcement.
  */
-export function isLocalRequest(c: Context): boolean {
+export function isLocalRequest(c: Ctx): boolean {
   const remote = remoteAddress(c)
   if (remote) return privateIp(remote)
   // No peer address (in-process tests): fall back to the request host.
-  const host = new URL(c.req.url).hostname.toLowerCase()
+  const host = c.url.hostname.toLowerCase()
   return host === 'localhost' || host.endsWith('.local') || host === '127.0.0.1' || host === '[::1]' || host === '::1'
 }
 
@@ -171,15 +167,15 @@ export function isLocalRequest(c: Context): boolean {
  * redirect is deliberately not used for `/api/*`: a 307/308 would replay the Authorization header
  * over the wire.
  */
-export const httpsGuard: MiddlewareHandler = async (c, next) => {
+export const httpsGuard: Middleware = async (c, next) => {
   if (!config.forceHttps || isSecureRequest(c) || isLocalRequest(c)) return next()
-  if (c.req.path.startsWith('/api/')) {
+  if (c.path.startsWith('/api/')) {
     return c.json({ error: 'https_required', message: 'This API only accepts HTTPS from outside the local network.' }, 403)
   }
-  const url = new URL(c.req.url)
+  const url = c.url
   url.protocol = 'https:'
   if (config.trustProxy) {
-    const forwardedHost = c.req.header('x-forwarded-host')?.split(',')[0].trim()
+    const forwardedHost = c.reqHeader('x-forwarded-host')?.split(',')[0].trim()
     if (forwardedHost) url.host = forwardedHost
   }
   return c.redirect(url.toString(), 308)
@@ -217,16 +213,17 @@ const CSP = [
   "object-src 'none'",
 ].join('; ')
 
-export const securityHeaders: MiddlewareHandler = async (c, next) => {
-  await next()
-  c.header('x-content-type-options', 'nosniff')
-  c.header('x-frame-options', 'DENY')
-  c.header('referrer-policy', 'no-referrer')
-  c.header('permissions-policy', 'geolocation=(), microphone=(), camera=()')
-  c.header('cross-origin-opener-policy', 'same-origin')
-  c.header('content-security-policy', CSP)
-  if (isSecureRequest(c)) c.header('strict-transport-security', 'max-age=31536000; includeSubDomains')
-  if (c.req.path.startsWith('/api/')) c.header('cache-control', 'no-store')
+export const securityHeaders: Middleware = async (c, next) => {
+  const res = await next()
+  c.setHeader('x-content-type-options', 'nosniff')
+  c.setHeader('x-frame-options', 'DENY')
+  c.setHeader('referrer-policy', 'no-referrer')
+  c.setHeader('permissions-policy', 'geolocation=(), microphone=(), camera=()')
+  c.setHeader('cross-origin-opener-policy', 'same-origin')
+  c.setHeader('content-security-policy', CSP)
+  if (isSecureRequest(c)) c.setHeader('strict-transport-security', 'max-age=31536000; includeSubDomains')
+  if (c.path.startsWith('/api/')) c.setHeader('cache-control', 'no-store')
+  return res
 }
 
 // ---- access token + signed session cookie ---------------------------------------------------
@@ -244,7 +241,6 @@ const sign = (payload: string) => createHmac('sha256', sessionKey).update(payloa
 
 export type AuthKind = 'bearer' | 'session'
 export type AuthResult = { ok: true; kind: AuthKind } | { ok: false; reason: 'missing' | 'invalid' | 'invalid_session' }
-export type AppEnv = { Variables: { auth: AuthKind } }
 
 export function issueSession(now = Date.now()): { value: string; expiresAt: number } {
   const expiresAt = now + config.sessionTtlMs
@@ -264,8 +260,8 @@ export function verifySession(value: string | undefined, now = Date.now()): bool
   return Number.isFinite(expiresAt) && expiresAt > now
 }
 
-export function setSessionCookie(c: Context, value: string, expiresAt: number) {
-  setCookie(c, SESSION_COOKIE, value, {
+export function setSessionCookie(c: Ctx, value: string, expiresAt: number) {
+  c.setCookie(SESSION_COOKIE, value, {
     path: '/',
     httpOnly: true,
     sameSite: 'Strict',
@@ -277,17 +273,17 @@ export function setSessionCookie(c: Context, value: string, expiresAt: number) {
   })
 }
 
-export function clearSessionCookie(c: Context) {
-  deleteCookie(c, SESSION_COOKIE, { path: '/' })
+export function clearSessionCookie(c: Ctx) {
+  c.deleteCookie(SESSION_COOKIE, { path: '/' })
 }
 
 /** Accept either a Bearer token (scripts / API clients) or the signed session cookie (dashboard). */
-export function authenticate(c: Context): AuthResult {
-  const cookie = getCookie(c, SESSION_COOKIE)
+export function authenticate(c: Ctx): AuthResult {
+  const cookie = c.cookie(SESSION_COOKIE)
   if (cookie && verifySession(cookie)) return { ok: true, kind: 'session' }
 
-  const header = c.req.header('authorization') ?? ''
-  const token = header.startsWith('Bearer ') ? header.slice(7).trim() : (c.req.header('x-access-token') ?? '').trim()
+  const header = c.reqHeader('authorization') ?? ''
+  const token = header.startsWith('Bearer ') ? header.slice(7).trim() : (c.reqHeader('x-access-token') ?? '').trim()
   if (token) return tokenOk(token) ? { ok: true, kind: 'bearer' } : { ok: false, reason: 'invalid' }
 
   return cookie ? { ok: false, reason: 'invalid_session' } : { ok: false, reason: 'missing' }
@@ -298,22 +294,22 @@ export function authenticate(c: Context): AuthResult {
  * but only when the proxy itself is trusted. Cloudflare Tunnel keeps the public Host and sends no
  * `X-Forwarded-Host`, so the plain Host header is already the right value there.
  */
-function browserHost(c: Context): string {
-  const host = new URL(c.req.url).host
+function browserHost(c: Ctx): string {
+  const host = c.url.host
   if (!trustedForwarded(c)) return host
-  return c.req.header('x-forwarded-host')?.split(',')[0].trim() || host
+  return c.reqHeader('x-forwarded-host')?.split(',')[0].trim() || host
 }
 
 /**
  * Cookie-authenticated unsafe requests must come from the same origin (defence in depth on top of
  * SameSite). The app is usually reached through a TLS-terminating tunnel/proxy, so the request
  * arrives as `http://<public-host>` while the browser's Origin header says
- * `https://<public-host>`: comparing against `new URL(c.req.url).origin` would reject every write
+ * `https://<public-host>`: comparing against `c.url.origin` would reject every write
  * with `cross_origin_request`. Compare the host instead, and the scheme only when it is actually
  * knowable (direct TLS or a trusted proxy that forwarded `https`).
  */
-function sameOrigin(c: Context): boolean {
-  const origin = c.req.header('origin')
+function sameOrigin(c: Ctx): boolean {
+  const origin = c.reqHeader('origin')
   if (!origin) return true
   let given: URL
   try { given = new URL(origin) } catch { return false }
@@ -322,7 +318,7 @@ function sameOrigin(c: Context): boolean {
   return !isSecureRequest(c) || given.protocol === 'https:'
 }
 
-export const authMiddleware: MiddlewareHandler<AppEnv> = async (c, next) => {
+export const authMiddleware: Middleware = async (c, next) => {
   const ip = clientIp(c)
   const pre = authFailures.blocked(ip)
   if (pre.blocked) return rateLimited(c, pre.retryAfter, 'auth')
@@ -335,20 +331,20 @@ export const authMiddleware: MiddlewareHandler<AppEnv> = async (c, next) => {
     } else if (auth.reason === 'invalid_session') {
       clearSessionCookie(c) // stale / tampered cookie: drop it, but do not lock the user out
     }
-    c.header('www-authenticate', 'Bearer realm="trading-bot"')
+    c.setHeader('www-authenticate', 'Bearer realm="trading-bot"')
     return c.json({ error: 'unauthorized' }, 401)
   }
 
   authFailures.reset(ip)
-  if (auth.kind === 'session' && !['GET', 'HEAD', 'OPTIONS'].includes(c.req.method) && !sameOrigin(c)) {
+  if (auth.kind === 'session' && !['GET', 'HEAD', 'OPTIONS'].includes(c.method) && !sameOrigin(c)) {
     return c.json({ error: 'cross_origin_request' }, 403)
   }
-  c.set('auth', auth.kind)
-  await next()
+  c.auth = auth.kind
+  return next()
 }
 
 /** Exchange the access token for an HttpOnly session cookie. */
-export function loginWithToken(c: Context, token: unknown) {
+export function loginWithToken(c: Ctx, token: unknown) {
   const ip = clientIp(c)
   const pre = authFailures.blocked(ip)
   if (pre.blocked) return rateLimited(c, pre.retryAfter, 'auth')
@@ -357,7 +353,7 @@ export function loginWithToken(c: Context, token: unknown) {
   if (typeof token !== 'string' || !token || !tokenOk(token)) {
     const failure = authFailures.take(ip)
     if (!failure.allowed) return rateLimited(c, failure.retryAfter, 'auth')
-    c.header('www-authenticate', 'Bearer realm="trading-bot"')
+    c.setHeader('www-authenticate', 'Bearer realm="trading-bot"')
     return c.json({ error: 'unauthorized' }, 401)
   }
 
@@ -367,7 +363,7 @@ export function loginWithToken(c: Context, token: unknown) {
   return c.json({ ok: true, expiresAt: session.expiresAt, secure: isSecureRequest(c) })
 }
 
-export function logout(c: Context) {
+export function logout(c: Ctx) {
   clearSessionCookie(c)
   return c.json({ ok: true })
 }

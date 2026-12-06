@@ -3,7 +3,7 @@
 Trades a single **Donchian-40 / EMA200** breakout strategy ([`bot/BOT_SPEC.md`](bot/BOT_SPEC.md)) on 1-hour Binance
 spot candles with **real orders and a resting stop-loss on the exchange**. REST for candles/universe, plus a 1s
 websocket price feed while a position is open (stop / take-profit triggers), state / persistence / transaction logs in
-`bun:sqlite`, Hono API + a client-side rendered dashboard. Designed to run on a Raspberry Pi Zero 2W (about 35 MB RSS).
+`bun:sqlite`, a native `Bun.serve` API (zero runtime dependencies) + a client-side rendered dashboard. Designed to run on a Raspberry Pi Zero 2W (about 35 MB RSS).
 
 | `MODE` | Execution | Funds |
 |---|---|---|
