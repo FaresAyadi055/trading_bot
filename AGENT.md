@@ -31,6 +31,7 @@ bun run tunnel           # standalone tunnel (the app starts it automatically wh
 | Runner | `src/runner.ts` | On `cycleDone`: upsert candles (rolling window), per bot evaluate the live bar(s) (`processBot`; bars older than `LIVE_BAR_MAX_AGE_MS` = 15 min are dropped by `skipStaleBars`, never replayed), persist atomically per bar, refresh `symbol_features`, GC. On `cycleDone` the app then calls `executeAll()`. |
 | Features | `src/features.ts`, `src/indicators.ts` | EMA200 (`adjust=False`, `min_periods=400`), Wilder ATR14, Donchian-40 (current bar excluded, O(n) deque), vol SMA20, Kaufman ER-20, rel. return 60, ATR percentile, median USD volume, `dataOk` (≥400 contiguous finite bars), Donchian signal (breakout + EMA + volume 1.5–5× + 2 ATR extension gate). |
 | Strategy | `src/strategy.ts`, `src/params.ts` | Score (breakout capped at ~1 ATR), cost gate, cross-section rank, regime engine. All constants in `params.ts` (locked values from BOT_SPEC). |
+| Weekly guard | `src/weekly.ts` | After the UTC week closes (Monday 00:00, once the week-end bar has been processed), sum the net PnL of every SELL booked in `[weekStart - 7d, weekStart)`. A negative week deactivates **all** active bots: flat ones immediately (queued entries dropped), in-trade ones via `pending_action` after their position exits (no forced market sell). One `weekly` Telegram summary; `meta.weekly_checked_week` makes it run once per week. `WEEKLY_LOSS_DEACTIVATE=0` disables the action. |
 | Engine | `src/engine.ts` | `stepBot`: pipeline (regime → pause/cooldown → pending order at the open → manage position → scan → bookkeeping). Whole-cash sizing (the capital allocation is the risk budget) with the worst-case stop distance (hard stop + 5× stop slippage), fees, R accounting, protections, resting-stop ratchet, stagnation exit, time stop, optional take-profit (`takeProfitPrice`, net of exit fee/slip, intrabar `TAKE_PROFIT` exit). A take-profit also caps the initial/hard stops at its net unit profit (minimum 1:1 payoff); optional per-bot stop-to-breakeven (`breakevenPrice`; +0.5R of the initial-stop distance without a TP, 50% of the TP distance with one; floors both stops at net breakeven + 0.15 ATR, then trails up). The classic 1h ATR trail: 2 ATR initial/hard stop, 2 ATR trail from the highest close, and the same level as the exchange resting stop (`max(hardStop, stop)`), so the software trail and the live order cannot diverge. Pure function of (bot, state, rows). Two paths: **simulated** (unit tests) and `live` (`StepOpts.live`): the engine only decides; `applyLiveEntry` / `closePosition(..., real fill)` book what `live.ts` actually got from the exchange. |
 | Bot service | `src/bots.ts`, `src/validate.ts` | Create/edit/activate/deactivate/delete, wait-for-exit pending actions, views, JSON export, `neededSymbols()`, universe→bot snapshot sync, GC; hand-written request validation. Assets are no longer user-editable. |
 | Notifications | `src/messages.ts`, `src/summary.ts`, `src/notify.ts` | Messages are composed when the event happens and written to the `notifications` outbox in the same transaction as the bar; `flushNotifications` delivers and deletes them. Daily summary builder. |
@@ -105,13 +106,17 @@ everything it owns. `notifications` is a transient outbox.
   bot is flat: deactivate, delete, capital updates.
 - **Equity for the drawdown pause is realised cash**; the dashboard marks open positions to live prices.
 - Account protections are per **bot**: cooldown, drawdown pause, rolling loss cap, Donchian degradation.
+- **Weekly loss guard** is global: after each UTC week closes, the combined realized PnL of all bots is checked;
+  a negative week deactivates every active bot (flat now, in-trade after exit) and sends one Telegram summary.
+  It is idempotent per week (`meta.weekly_checked_week`) and waits for `last_processed_at` to pass the boundary so
+  the Sunday 23:00 bar's exits are included. Disable with `WEEKLY_LOSS_DEACTIVATE=0`.
 - Simulated fills (tests only): entry at next bar open × (1+slip); resting-stop fills at the level (or open if gapped)
   with `slip × 5`; KILL / TIME / stagnation / trail exits at the decision-bar close × (1 − slip).
   **Live path: every fill is the real exchange fill.**
 
 ## Notifications (Telegram)
-Kinds: `buy`, `sell`, `entry_queued`, `exit_queued`, `tighten`, `blocked`, `daily`, `lifecycle`; every trading message
-carries `Strategy: Donchian (A)`.
+Kinds: `buy`, `sell`, `entry_queued`, `exit_queued`, `tighten`, `blocked`, `daily`, `weekly`, `lifecycle`; every trading
+message carries `Strategy: Donchian (A)`.
 - **Blocked** reasons: `score_below_min`, `strategy_degraded`, `cost_gate`, `slot_taken`,
   `min_notional`, `drawdown_pause`, `cooldown`, `rolling_loss_cap`, `entry_expired`, `capital_guard`, `exec_failed`.
   One message per bar per bot; each (symbol, strategy, reason) is alerted at most once per 24 bars (24h); all occurrences are

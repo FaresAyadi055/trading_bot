@@ -94,6 +94,12 @@ export const config = {
   /** Cache lifetime of the account balance snapshot used by the capital ledger. */
   balanceTtlMs: Math.max(0, num(process.env.BALANCE_TTL_SECONDS, 10)) * 1000,
 
+  /**
+   * After each UTC week closes, deactivate every active bot when the combined realized PnL is negative.
+   * On by default; set WEEKLY_LOSS_DEACTIVATE=0 to keep the weekly check from acting.
+   */
+  weeklyLossDeactivate: process.env.WEEKLY_LOSS_DEACTIVATE === undefined ? true : flag(process.env.WEEKLY_LOSS_DEACTIVATE),
+
   // ---- Cloudflare Tunnel (src/tunnel.ts) ----
   /** Start the tunnel on boot. The only tunnel setting that normally needs to be set. */
   tunnel,

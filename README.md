@@ -94,8 +94,9 @@ bun run smoke               # end-to-end: app + worker against a mock Binance an
 - **Telegram notifications** (set `TELEGRAM_BOT_TOKEN` / `TELEGRAM_CHAT_ID`), each naming the bot and the strategy:
   entry signal queued, **BUY**, exit signal queued, **SELL** (P/L, R, reason), stop placed/tightened, bot lifecycle,
   failed orders with the Binance API error reason, failed functional API requests (candles, universe, balances,
-  prices), blocked signals (at most once per 24h per symbol/reason), and a daily summary every 24th candle (including
-  the universe filter funnel; the full asset list is on the dashboard). Messages are queued in SQLite (outbox) and
+  prices), blocked signals (at most once per 24h per symbol/reason), a daily summary every 24th candle (including
+  the universe filter funnel; the full asset list is on the dashboard), and a **weekly-loss alert** that deactivates
+  every bot when the UTC week's combined realized PnL is negative. Messages are queued in SQLite (outbox) and
   retried.
 
 ## Dashboard
@@ -197,6 +198,7 @@ also releases an active cooldown immediately (the counter is simply ignored and 
 | `FEED_STALE_SECONDS` | 5 | ignore a 1s feed tick older than this and fall back to the REST monitor (min 2) |
 | `MAX_ENTRY_SLIPPAGE_PCT` | 1 | refuse a buy priced more than this above the reference |
 | `BALANCE_TTL_SECONDS` | 10 | balance cache for the dashboard / ledger view |
+| `WEEKLY_LOSS_DEACTIVATE` | 1 | after each UTC week closes, deactivate every active bot when the combined realized PnL is negative; `0` disables the action |
 | `TRUST_PROXY` | `1` with `TUNNEL=true`, else `0` | honour `X-Forwarded-*` / `CF-Connecting-IP` |
 | `TUNNEL` | false | `true` = start a temporary Cloudflare tunnel on boot and send its URL to Telegram |
 | `TUNNEL_QUICK` | true | `false` = use a named tunnel (`TUNNEL_CONFIG`) instead of the temporary URL |

@@ -23,6 +23,7 @@ import {
   setUniverseMax, universeRows, universeStatus,
 } from './universe_store'
 import { universeLooksBroken, universeSlotAt, type UniverseRow } from './universe'
+import { runWeeklyLossCheck } from './weekly'
 
 const app = new App()
 
@@ -81,6 +82,22 @@ function refreshUniverse(force = false) {
   setMeta('universe_progress', 'requested')
   w.postMessage({ type: 'universe', id: ++universeReqId, maxAssets: getUniverseMax(), slot })
   return true
+}
+
+/** How often the completed-week loss check is evaluated; `weekly_checked_week` makes it act once per week. */
+const WEEKLY_CHECK_MS = 60_000
+/**
+ * After each UTC week closes: if the combined realized PnL of all bots is negative, deactivate every active
+ * bot (flat ones now, in-trade ones after their exit) and queue one Telegram summary. Idempotent per week.
+ */
+function checkWeeklyLoss() {
+  try {
+    const r = runWeeklyLossCheck()
+    if (!r.triggered) return
+    console.log(`[weekly] week ${new Date(r.start).toISOString().slice(0, 10)} net ${r.pnl.toFixed(2)} USDT -> deactivated ${r.deactivated} now, ${r.afterExit} after exit`)
+    syncWorker() // deactivated bots change which assets the worker must pull
+    void flushNotifications()
+  } catch (e) { console.error('[weekly]', e) }
 }
 
 const waiting = new Map<number, (r: any[]) => void>()
@@ -148,6 +165,7 @@ function startWorker() {
       setMeta('worker_last_cycle', String(m.at))
       if (m.ok) db.query('DELETE FROM meta WHERE key=?').run('worker_error') // a clean cycle supersedes any stale error
       try { processAll() } catch (err) { console.error('[processAll]', err) }
+      checkWeeklyLoss() // the week-end bar is booked now; acts at most once per week
       refreshUniverse()
       syncWorker() // a bot that entered / exited a trade changes which assets must be pulled
       void flushNotifications()
@@ -336,6 +354,9 @@ if (!process.env.NO_WORKER) {
   // Schedule tick: the 00:00 and 11:45 UTC slots are the only moments a new universe may be requested, and a
   // slot that fails stays due, so this also acts as the retry loop.
   setInterval(() => { try { refreshUniverse() } catch (e) { console.error('[universe]', e) } }, UNIVERSE_TICK_MS)
+  // Weekly guard: independent of the worker cycle, so a delayed cycle still gets the check once processAll has run.
+  setInterval(checkWeeklyLoss, WEEKLY_CHECK_MS)
+  checkWeeklyLoss()
   void flushNotifications()
   setInterval(() => void monitorTick().then(() => { syncPriceFeed(); return flushNotifications() }).catch((e) => console.error('[monitor]', e)), config.stopPollMs)
   // 1s websocket triggers while a position is open; the 15s monitor above stays the reconciliation backstop.
