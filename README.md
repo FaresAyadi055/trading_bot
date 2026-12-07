@@ -9,6 +9,7 @@ websocket price feed while a position is open (stop / take-profit triggers), sta
 |---|---|---|
 | `live` | Binance **spot** (`/api/v3/*`) on `api.binance.com` | **real** |
 | `test` | **paper trading**: real mainnet prices, simulated fills, fake USDT | none |
+| `dual` | **both at once**: a live and a paper engine side by side, switched with the mode badge | real (live side) + none (paper side) |
 
 ```sh
 bun install
@@ -32,6 +33,29 @@ bun run smoke               # end-to-end: app + worker against a mock Binance an
 - **Fake capital.** A new paper account starts with `PAPER_START_USDT` (default 10,000), or enough to back the copied
   bots. Use **“+ add test capital”** in the dashboard capital panel (or `POST /api/paper/capital`) to credit more.
 - The worker still fetches real mainnet candles/universe, so the strategy is evaluated on live data.
+
+## Running both at once (`MODE=dual`)
+`MODE=dual` starts the live engine and the paper engine in parallel and lets you flip the dashboard between them by
+clicking the mode badge (`LIVE ⇄` / `TEST ⇄`, remembered per browser).
+
+- **Two processes, two databases.** `bun run start` starts a supervisor (`src/dual.ts`) that owns `PORT`, serves the
+  dashboard and the token / session security, and runs the engines as child processes on loopback ports
+  (`LIVE_PORT`, default `PORT+1`; `TEST_PORT`, default `PORT+2`). The live engine uses `data/trading.sqlite`, the
+  paper engine `data-test/trading.sqlite`, exactly as in the single modes. A crashed engine is restarted (the other
+  one keeps running); the supervisor never opens a database and never trades.
+- **One universe scan.** Only the live engine scans the market. The paper engine copies the finished snapshot (assets,
+  scan counters, max assets) out of the live database whenever it changes (checked every 30 s; the live file is only
+  opened read-only). In the paper view the max-assets field is therefore read-only and "refresh" re-syncs from live;
+  change the max or start a scan in the live view. Candle fetching is still done by each engine for its own assets.
+- **API.** Calls are prefixed with the engine: `/api/live/bots`, `/api/test/bots`, … (the prefix is stripped before
+  the engine sees it). An unprefixed `/api/...` call is refused with `400 mode_required`, so a script can never act on
+  the wrong engine by omission. `GET /api/mode` lists both engines and their health; `/api/session` stays unprefixed.
+- **Credentials.** The paper engine never receives `BINANCE_API_KEY` / `BINANCE_API_SECRET`. The live keys are required to
+  start (as in `MODE=live`). `TEST_DB_RESET=1` only applies to the paper engine.
+- **Telegram.** Both engines use the same `TELEGRAM_*` settings; paper messages are prefixed with `[TEST]`.
+- **Tunnel.** `TUNNEL=true` starts one tunnel on the supervisor; the engines are never exposed.
+- The paper database is seeded from the live one on first boot, as in `MODE=test`. The live engine is started first
+  so it exists by then.
 
 ## Live version: what is different
 - **Spot API key.** Create the key with *Reading* + *Spot trading*, **no withdrawals**, and whitelist the server IP.
@@ -94,8 +118,9 @@ bun run smoke               # end-to-end: app + worker against a mock Binance an
 - **Telegram notifications** (set `TELEGRAM_BOT_TOKEN` / `TELEGRAM_CHAT_ID`), each naming the bot and the strategy:
   entry signal queued, **BUY**, exit signal queued, **SELL** (P/L, R, reason), stop placed/tightened, bot lifecycle,
   failed orders with the Binance API error reason, failed functional API requests (candles, universe, balances,
-  prices), blocked signals (at most once per 24h per symbol/reason), and a daily summary every 24th candle (including
-  the universe filter funnel; the full asset list is on the dashboard). Messages are queued in SQLite (outbox) and
+  prices), blocked signals (at most once per 24h per symbol/reason), a daily summary every 24th candle (including
+  the universe filter funnel; the full asset list is on the dashboard), and a **weekly-loss alert** that deactivates
+  every bot when the UTC week's combined realized PnL is negative. Messages are queued in SQLite (outbox) and
   retried.
 
 ## Dashboard
@@ -177,7 +202,10 @@ also releases an active cooldown immediately (the counter is simply ignored and 
 | Variable | Default | |
 |---|---|---|
 | `ACCESS_TOKEN` | — | required (dashboard / API token) |
-| `MODE` | — | **required**: `live` (spot, real funds) or `test` (paper trading) |
+| `MODE` | — | **required**: `live` (spot, real funds), `test` (paper trading) or `dual` (both at once, see above) |
+| `LIVE_PORT`, `TEST_PORT` | `PORT+1`, `PORT+2` | loopback ports of the two engines (dual mode) |
+| `UNIVERSE_SHARE_FROM` | — | test mode: live database to copy the universe from instead of scanning (set automatically in dual mode) |
+| `TELEGRAM_PREFIX` | — | text put in front of every Telegram message (set to `[TEST] ` for the paper engine in dual mode) |
 | `BINANCE_API_KEY`, `BINANCE_API_SECRET` | — | **required in live mode**; spot key, no withdrawals. Ignored in test mode |
 | `PORT` | 3000 | |
 | `HOST` | `127.0.0.1` | bind address; `0.0.0.0` makes the dashboard reachable on the LAN |
@@ -197,6 +225,7 @@ also releases an active cooldown immediately (the counter is simply ignored and 
 | `FEED_STALE_SECONDS` | 5 | ignore a 1s feed tick older than this and fall back to the REST monitor (min 2) |
 | `MAX_ENTRY_SLIPPAGE_PCT` | 1 | refuse a buy priced more than this above the reference |
 | `BALANCE_TTL_SECONDS` | 10 | balance cache for the dashboard / ledger view |
+| `WEEKLY_LOSS_DEACTIVATE` | 1 | after each UTC week closes, deactivate every active bot when the combined realized PnL is negative; `0` disables the action |
 | `TRUST_PROXY` | `1` with `TUNNEL=true`, else `0` | honour `X-Forwarded-*` / `CF-Connecting-IP` |
 | `TUNNEL` | false | `true` = start a temporary Cloudflare tunnel on boot and send its URL to Telegram |
 | `TUNNEL_QUICK` | true | `false` = use a named tunnel (`TUNNEL_CONFIG`) instead of the temporary URL |
@@ -210,8 +239,8 @@ also releases an active cooldown immediately (the counter is simply ignored and 
 | `API_RATE_LIMIT_MAX` / `API_RATE_LIMIT_WINDOW_SECONDS` | 240 / 60 | per-IP API budget |
 | `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID` | — | optional, but strongly recommended in live mode |
 
-The app refuses to start when `ACCESS_TOKEN` or `MODE` is missing, `MODE` is not `live|test`, or live-mode API
-credentials are absent. `MODE=test` never reads `BINANCE_API_KEY` / `BINANCE_API_SECRET`.
+The app refuses to start when `ACCESS_TOKEN` or `MODE` is missing, `MODE` is not `live|test|dual`, or live-mode API
+credentials are absent (`MODE=dual` needs them too). `MODE=test` never reads `BINANCE_API_KEY` / `BINANCE_API_SECRET`.
 
 ## Behaviour worth knowing
 - **Regime needs ≥ 4 assets including `BTCUSDT`** in the bot's tracked set (spec §8); otherwise it stays NEUTRAL.

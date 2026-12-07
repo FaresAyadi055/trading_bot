@@ -33,6 +33,7 @@ dialog{max-width:520px}
 .aplist div{display:flex;justify-content:space-between;gap:8px;padding:5px 10px;cursor:pointer;border-bottom:1px solid var(--line)}
 .aplist div:hover,.aplist div.on{background:var(--bg)}.aplist div.picked{color:var(--acc);font-weight:600}
 .aplist small{color:var(--mut)}
+.badge.switch{cursor:pointer;font-family:inherit;line-height:1.5}.badge.switch:hover{filter:brightness(1.12);border-color:var(--fg)}
 .badge.live{color:#fff;background:var(--dn);border-color:var(--dn);font-weight:700}.badge.test{color:#000;background:var(--warn);border-color:var(--warn);font-weight:700}
 .bar{height:12px;border-radius:99px;background:var(--line);overflow:hidden;display:flex;margin:6px 0}.bar i{display:block;height:100%}
 .bar .a{background:var(--acc)}.bar .p{background:var(--up)}.bar .over{background:var(--dn)}
@@ -60,10 +61,22 @@ const cls=(n)=>n>0?'up':n<0?'dn':'';
 const sgn=(n,d=2)=>(n>0?'+':'')+fmt(n,d);
 let authed=false,booted=false;
 let bots=[],status=null,capital=null,universe=null,capErr='',prices={},open=new Set(),details={};
+// MODE=dual: the server runs a live and a paper engine side by side. `view` is the engine this tab looks at and acts on.
+let modeInfo=null,view=null,viewErr='';
+const VIEW_KEY='tb_view';
+const loadView=()=>{try{const v=localStorage.getItem(VIEW_KEY);return v==='live'||v==='test'?v:null}catch{return null}};
+const saveView=(v)=>{try{localStorage.setItem(VIEW_KEY,v)}catch{}};
+const apiBase=()=>modeInfo?.dual?'/api/'+view:'/api';
+function switchView(){
+  if(!modeInfo?.dual)return;
+  view=view==='live'?'test':'live';saveView(view);
+  stopPrices();bots=[];status=null;capital=null;universe=null;capErr='';prices={};open=new Set();details={};viewErr='';
+  render();refresh();
+}
 const timeAgo=(ms)=>{if(!ms)return 'never';const s=Math.round((Date.now()-ms)/1000);return s<90?s+'s ago':s<5400?Math.round(s/60)+'m ago':Math.round(s/3600)+'h ago'};
 
 async function api(method,path,body){
-  const r=await fetch('/api'+path,{method,credentials:'same-origin',headers:{'content-type':'application/json'},body:body?JSON.stringify(body):undefined});
+  const r=await fetch((path==='/mode'?'/api':apiBase())+path,{method,credentials:'same-origin',headers:{'content-type':'application/json'},body:body?JSON.stringify(body):undefined});
   if(r.status===401){authed=false;if(booted)render();throw new Error('unauthorized')}
   const j=await r.json().catch(()=>null);
   if(!r.ok){
@@ -128,18 +141,27 @@ function syncPrices(){
 async function refresh(){
   if(!authed&&booted)return; // the session ended: wait for an explicit sign-in
   try{
-    [bots,status]=await Promise.all([api('GET','/bots'),api('GET','/status')]);
-    // Auth is known: open the price stream before the slower capital/details fetches. Previously this
-    // ran while `authed` was still false, so a reload with an open position connected nothing (no
-    // symbol = no stream) until the next 15s refresh — the dashboard looked frozen.
+    if(!modeInfo){
+      try{modeInfo=await api('GET','/mode')}catch(e){if(e.message==='unauthorized')throw e;modeInfo={dual:false}}
+      if(modeInfo.dual){view=loadView()||modeInfo.default||'live';authed=true} // /mode passed the auth check
+    }
+    const v=view; // a late answer from the engine we just switched away from is dropped
+    const [nb,ns]=await Promise.all([api('GET','/bots'),api('GET','/status')]);
+    if(v!==view)return;
+    bots=nb;status=ns;viewErr='';
     authed=true;
     syncPrices();
-    try{universe=await api('GET','/universe')}catch(e){if(e.message==='unauthorized')throw e;universe=null}
-    try{capital=await api('GET','/capital');capErr=''}catch(e){if(e.message==='unauthorized')throw e;capital=null;capErr=e.message}
-    for(const id of open){details[id]=await api('GET','/bots/'+id+'/transactions?limit=500')}
+    let nu=null,nc=null,ne='';
+    try{nu=await api('GET','/universe')}catch(e){if(e.message==='unauthorized')throw e;nu=null}
+    try{nc=await api('GET','/capital')}catch(e){if(e.message==='unauthorized')throw e;nc=null;ne=e.message}
+    const nd={};
+    for(const id of open){nd[id]=await api('GET','/bots/'+id+'/transactions?limit=500')}
+    if(v!==view)return;
+    universe=nu;capital=nc;capErr=ne;for(const id of open)details[id]=nd[id];
     booted=true;render();
   }catch(e){
     if(e.message==='unauthorized'){authed=false;booted=true;stopPrices();render()}
+    else if(modeInfo?.dual&&authed){viewErr=`${view.toUpperCase()} engine: ${e.message}`;booted=true;render()}
     else console.error(e);
   }
 }
@@ -198,9 +220,9 @@ function universePanel(){
   const sel=u.selected||[],rows=(u.rows||[]).filter(r=>r.selected);
   const progress=s?.progress&&s.progress!=='done'?` · scan ${esc(s.progress)}`:'';
   return `<div class="card"><div class="row" style="justify-content:space-between"><strong>Dynamic universe</strong>
-    <span class="mut">${sel.length} / ${u.maxAssets} selected · ${u.candidates} candidates · refreshed ${timeAgo(u.updatedAt)}${progress} · <a href="#" data-act="universe-refresh">refresh now</a></span></div>
+    <span class="mut">${sel.length} / ${u.maxAssets} selected · ${u.candidates} candidates · ${u.shared?'shared from live · ':''}refreshed ${timeAgo(u.updatedAt)}${progress} · <a href="#" data-act="universe-refresh">${u.shared?'sync from live now':'refresh now'}</a></span></div>
     <div class="sel">${sel.map(x=>`<span class="badge" title="${esc(rows.find(r=>r.symbol===x)?.reason||'')}">${esc(x.replace('USDT',''))}</span>`).join('')||'<span class="mut">No asset passes the filters yet — a scan runs twice a day, at 00:00 and 11:45 UTC.</span>'}</div>
-    <div class="row" style="margin-top:6px"><label style="margin:0">Max assets</label><input id="umax" type="number" min="1" max="500" step="1" value="${u.maxAssets}" style="width:90px"><button data-act="universe-save">Save</button>${s?.error?`<span class="dn" style="font-size:12px">${esc(s.error)}</span>`:''}</div>
+    <div class="row" style="margin-top:6px">${u.shared?`<span class="mut" style="font-size:12px">The paper engine copies the universe the live engine scans (same assets, same max). Change the max or start a scan in the LIVE view.</span>`:`<label style="margin:0">Max assets</label><input id="umax" type="number" min="1" max="500" step="1" value="${u.maxAssets}" style="width:90px"><button data-act="universe-save">Save</button>`}${s?.error?`<span class="dn" style="font-size:12px">${esc(s.error)}</span>`:''}</div>
   </div>`;
 }
 function botCard(b){
@@ -253,6 +275,12 @@ function botCard(b){
       <div><div class="k">${p?'Current trade P/L':'Last trade P/L'}</div><div class="v ${cls(tradePnl)}">${tradePnl==null?'–':`${sgn(tradePnl)}${tradePct==null?'':` <span style="font-size:12px">(${sgn(tradePct)}%)</span>`}`}</div><div class="mut" style="font-size:11px">${p?`${esc(p.symbol)}${tradeR==null?'':` · ${fmt(tradeR)}R`}`:lt?`${esc(lt.symbol||'')}${lt.exitReason?` · ${esc(lt.exitReason)}`:''} · ${timeAgo(lt.ts)}`:'no closed trades yet'}</div></div>
     </div>${more}</div>`;
 }
+function modeBadge(){
+  const dual=!!modeInfo?.dual,m=dual?view:status?.mode;
+  const what=m==='live'?'real funds on Binance spot':'paper trading: real prices, simulated fills, no real funds';
+  if(dual)return `<button class="badge switch ${m==='live'?'live':'test'}" data-act="switch-mode" title="${what} — click to switch to ${m==='live'?'TEST':'LIVE'}">${m.toUpperCase()} ⇄</button>`;
+  return `<span class="badge ${m==='live'?'live':'test'}" title="${what}">${m?m.toUpperCase():'…'}</span>`;
+}
 function render(){
   const el=$('#app');
   if(!booted){el.innerHTML='<div class="card mut">Loading…</div>';return}
@@ -265,10 +293,11 @@ function render(){
     return;
   }
   const tot=bots.reduce((a,b)=>a+mark(b),0),cap=bots.reduce((a,b)=>a+b.initialCapital,0);
-  el.innerHTML=`<header><h1>Trading bot <span class="badge ${status?.mode==='live'?'live':'test'}" title="${status?.mode==='live'?'real funds on Binance spot':'paper trading: real prices, simulated fills, no real funds'}">${status?status.mode.toUpperCase():'…'}</span></h1>
+  el.innerHTML=`<header><h1>Trading bot ${modeBadge()}</h1>
     <div class="row mut"><span>${[...new Set(bots.filter(b=>b.position).map(b=>b.position.symbol))].map(s=>`${s.replace('USDT','')} ${fmt(prices[s],prices[s]>=100?2:prices[s]>=1?4:8)}`).join(' · ')}</span></div>
     <div class="row"><button class="pri" data-act="create">+ New bot</button><button data-act="logout">Sign out</button></div></header>
   <main>
+    ${viewErr?`<div class="alert">${esc(viewErr)}</div>`:''}
     <div class="card"><div class="row" style="justify-content:space-between"><strong>Profile</strong>
       <span class="mut">session cookie · ${esc(status?.strategy||'')} · schema v${esc(status?.schemaVersion||'')}</span></div>
       <div class="grid" style="margin-top:8px">
@@ -312,14 +341,15 @@ function wireTakeProfit(dlg, base, baseLabel){
   render();
 }
 async function download(id){
-  const r=await fetch('/api/bots/'+id+'/export',{credentials:'same-origin'});
+  const r=await fetch(apiBase()+'/bots/'+id+'/export',{credentials:'same-origin'});
   const url=URL.createObjectURL(await r.blob());const a=document.createElement('a');a.href=url;a.download='bot-'+id+'.json';a.click();URL.revokeObjectURL(url);
 }
 document.addEventListener('click',async(e)=>{
   const t=e.target.closest('[data-act]');if(!t)return;e.preventDefault();
   const {act,id,type}=t.dataset,b=bots.find(x=>x.id===id);
   try{
-    if(act==='logout'){stopPrices();await fetch('/api/session',{method:'DELETE',credentials:'same-origin'});authed=false;booted=true;render()}
+    if(act==='switch-mode')switchView();
+    else if(act==='logout'){stopPrices();await fetch('/api/session',{method:'DELETE',credentials:'same-origin'});authed=false;booted=true;render()}
     else if(act==='create')modal(`<h3 style="margin-top:0">New bot</h3><label>Name (optional)</label><input id="n" style="width:100%"><label>Trading universe — the dynamic filter selects ${universe?.selected?.length??0} asset(s) right now; the bot follows it automatically (one trade at a time, best signal wins)</label><label>Capital (USDT)${room()}</label><input id="c" type="number" min="1" step="0.01" inputmode="decimal" value="1000" style="width:100%">
       <div class="mut" style="font-size:12px;margin-top:4px">Every entry commits the whole cash balance: the capital allocation is the risk budget. The initial stop is 2 ATR, trailed on 1h closes.</div>
       <div style="margin-top:14px;border-top:1px solid var(--line);padding-top:10px">

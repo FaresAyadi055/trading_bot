@@ -34,7 +34,7 @@ export async function flushNotifications() {
       try {
         const res = await fetch(`https://api.telegram.org/bot${config.telegramToken}/sendMessage`, {
           method: 'POST', headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ chat_id: config.telegramChatId, text: r.text.slice(0, 4000), disable_web_page_preview: true }),
+          body: JSON.stringify({ chat_id: config.telegramChatId, text: (config.telegramPrefix + r.text).slice(0, 4000), disable_web_page_preview: true }),
           signal: AbortSignal.timeout(10_000),
         })
         if (res.ok || (res.status >= 400 && res.status < 500 && res.status !== 429)) { del.run(r.id); continue } // 4xx = poison message, drop it

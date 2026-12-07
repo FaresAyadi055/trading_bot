@@ -52,3 +52,19 @@ export function msgBlocked(b: BotRow, items: Blocked[], regime: string, t: numbe
 }
 
 export const msgLifecycle = (icon: string, title: string, b: Pick<BotRow, 'id' | 'name'>, detail = '') => `${head(icon, title, b)}${detail ? `\n${detail}` : ''}`
+
+/** Global weekly-loss notice (not tied to one bot): the week's realized PnL and what was deactivated. */
+export function msgWeeklyLoss(start: number, end: number, pnl: number, trades: number, deactivated: number, afterExit: number) {
+  const day = (t: number) => new Date(t).toISOString().slice(0, 10)
+  const total = deactivated + afterExit
+  const split = afterExit
+    ? `${deactivated} now · ${afterExit} after the open position exits`
+    : `${deactivated} now`
+  return [
+    '📉 WEEKLY LOSS — ALL BOTS DEACTIVATED',
+    `Week ${day(start)} → ${day(end)} (UTC)`,
+    `Net realized P/L: ${sgn(pnl)} USDT (${trades} closed trade${trades === 1 ? '' : 's'})`,
+    `Deactivated ${total} bot${total === 1 ? '' : 's'}: ${split}`,
+    'New entries are stopped until you reactivate them on the dashboard.',
+  ].join('\n')
+}

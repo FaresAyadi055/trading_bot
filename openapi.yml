@@ -17,6 +17,11 @@ info:
     Actions that must not interrupt a trade accept `when=after_exit` (default): they are stored in the
     bot's `pendingActions` and applied as soon as the bot is flat. `when=now` closes any open
     position at market (exit reason `MANUAL`) and applies the action immediately.
+    **`MODE=dual`** runs a live and a paper engine side by side behind one supervisor. Every path below is then
+    served under an engine prefix: `/api/live/bots`, `/api/test/bots`, ... (the prefix is stripped before the engine
+    handles the call). An unprefixed call (other than `/api/session` and `/api/mode`) is refused with `400 mode_required`.
+    The paper engine takes its universe from the live database, so `PUT /api/test/universe/config` answers
+    `409 universe_is_shared`; `POST /api/test/universe/refresh` re-copies the live snapshot.
 servers:
   - url: http://localhost:3000
 security:
@@ -225,6 +230,12 @@ paths:
         '200':
           description: Logged out
           content: { application/json: { schema: { type: object, properties: { ok: { type: boolean } } } } }
+  /api/mode:
+    get:
+      summary: Which engine(s) this server runs
+      description: In `MODE=live` / `MODE=test` returns `{dual:false, mode}`. In `MODE=dual` returns `{dual:true, default, views:{live,test}}` with each engine's health (`up`, `pid`, `since`, `restarts`).
+      responses:
+        '200': { description: OK }
   /api/status:
     get:
       summary: Service status (worker state, candle windows, schema/strategy versions, which symbols are pulled)

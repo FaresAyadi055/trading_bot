@@ -1,8 +1,8 @@
 {
   "name": "trading_bot",
   "scripts": {
-    "dev": "bun run --hot src/index.ts",
-    "start": "bun run src/index.ts",
+    "dev": "bun run --hot src/main.ts",
+    "start": "bun run src/main.ts",
     "test": "bun test",
     "smoke": "bun tests/smoke.ts",
     "tunnel": "bun run scripts/tunnel.ts",

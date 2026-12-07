@@ -19,10 +19,11 @@ import * as M from './messages'
 import { skipStaleBars } from './runner'
 import { HttpError, parseCreate, parseUniverseConfig, parseUpdate, parseWhen } from './validate'
 import {
-  deselectSymbol, getUniverseMax, markUniverseBar, saveUniverse,
-  setUniverseMax, universeRows, universeStatus,
+  deselectSymbol, getUniverseMax, markUniverseBar, saveUniverse, shareUniverseFromLive,
+  setUniverseMax, universeIsShared, universeRows, universeStatus,
 } from './universe_store'
 import { universeLooksBroken, universeSlotAt, type UniverseRow } from './universe'
+import { runWeeklyLossCheck } from './weekly'
 
 const app = new App()
 
@@ -63,10 +64,28 @@ const UNIVERSE_REQUEST_TTL = 15 * 60_000
 const UNIVERSE_TICK_MS = 30_000
 
 /**
+ * Paper engine of MODE=dual: take the live engine's finished scan out of the live database instead of fetching the
+ * whole market a second time. Cheap enough to run on every schedule tick; it only copies when the live snapshot changed.
+ */
+function shareUniverse(force: boolean) {
+  const r = shareUniverseFromLive(force)
+  if (!r.synced) {
+    if (r.reason === 'error') console.warn('[universe] could not read the live universe:', r.message)
+    else if (r.reason !== 'unchanged' && !universeRows(true).length) setMeta('universe_progress', 'waiting for the live scan')
+    return false
+  }
+  syncUniverseToBots()
+  syncWorker(true)
+  console.log(`[universe] ${r.selected} selected from ${r.candidates} candidates, shared from the live database`)
+  return true
+}
+
+/**
  * Ask the worker for a new universe snapshot. It is due once per scheduled slot (00:00 and 11:45 UTC); a slot
  * that fails or is missed stays due, so the next tick retries instead of waiting for the following day.
  */
 function refreshUniverse(force = false) {
+  if (universeIsShared()) return shareUniverse(force)
   const w = globalThis.__tbWorker
   if (!w) return false
   const now = Date.now()
@@ -81,6 +100,22 @@ function refreshUniverse(force = false) {
   setMeta('universe_progress', 'requested')
   w.postMessage({ type: 'universe', id: ++universeReqId, maxAssets: getUniverseMax(), slot })
   return true
+}
+
+/** How often the completed-week loss check is evaluated; `weekly_checked_week` makes it act once per week. */
+const WEEKLY_CHECK_MS = 60_000
+/**
+ * After each UTC week closes: if the combined realized PnL of all bots is negative, deactivate every active
+ * bot (flat ones now, in-trade ones after their exit) and queue one Telegram summary. Idempotent per week.
+ */
+function checkWeeklyLoss() {
+  try {
+    const r = runWeeklyLossCheck()
+    if (!r.triggered) return
+    console.log(`[weekly] week ${new Date(r.start).toISOString().slice(0, 10)} net ${r.pnl.toFixed(2)} USDT -> deactivated ${r.deactivated} now, ${r.afterExit} after exit`)
+    syncWorker() // deactivated bots change which assets the worker must pull
+    void flushNotifications()
+  } catch (e) { console.error('[weekly]', e) }
 }
 
 const waiting = new Map<number, (r: any[]) => void>()
@@ -148,6 +183,7 @@ function startWorker() {
       setMeta('worker_last_cycle', String(m.at))
       if (m.ok) db.query('DELETE FROM meta WHERE key=?').run('worker_error') // a clean cycle supersedes any stale error
       try { processAll() } catch (err) { console.error('[processAll]', err) }
+      checkWeeklyLoss() // the week-end bar is booked now; acts at most once per week
       refreshUniverse()
       syncWorker() // a bot that entered / exited a trade changes which assets must be pulled
       void flushNotifications()
@@ -205,7 +241,7 @@ app.get('/api/status', (c) => {
     strategies: STRATEGY_NAME, regimeAnchor: P.regimeAnchor, binanceBase: config.dataBase, binanceWs: config.binanceWs, executionBase: config.executionBase, mode: config.mode, exchange: getExchange().name, live: rt.live,
     feed: { symbols: currentPriceFeed()?.symbols() ?? [], health: currentPriceFeed()?.health() ?? 'down' },
     auth: c.auth, secure: isSecureRequest(c),
-    universe: { selected: uni.selected.length, max: uni.maxAssets, candidates: uni.candidates, updatedAt: uni.updatedAt, updatedBar: uni.updatedBar, progress: getMeta('universe_progress'), error: getMeta('universe_error') },
+    universe: { shared: uni.shared, selected: uni.selected.length, max: uni.maxAssets, candidates: uni.candidates, updatedAt: uni.updatedAt, updatedBar: uni.updatedBar, progress: getMeta('universe_progress'), error: getMeta('universe_error') },
     symbolsTracked: tracked, symbolsPulled: pulled, symbolsPaused: tracked.filter((s) => !pulled.includes(s)),
     workerLastCycle: Number(getMeta('worker_last_cycle') ?? 0) || null, workerError: getMeta('worker_error'),
     lastProcessedAt: Number(getMeta('last_processed_at') ?? 0) || null, candles: last, telegram: !!(config.telegramToken && config.telegramChatId),
@@ -213,8 +249,11 @@ app.get('/api/status', (c) => {
     schemaVersion: getMeta('schema_version'), botCount: listBots().length,
   })
 })
+/** Which engine this is. In MODE=dual the supervisor answers this route itself (src/dual.ts) with both engines. */
+app.get('/api/mode', (c) => c.json({ dual: false, mode: config.mode }))
 app.get('/api/universe', (c) => c.json(universeStatus()))
 app.put('/api/universe/config', async (c) => {
+  if (universeIsShared()) throw new HttpError(409, 'universe_is_shared: the paper engine copies the live universe, change the max assets in the live view')
   const { maxAssets } = parseUniverseConfig(await body(c))
   const max = setUniverseMax(maxAssets)
   syncUniverseToBots()
@@ -222,6 +261,7 @@ app.put('/api/universe/config', async (c) => {
   return c.json({ maxAssets: max })
 })
 app.post('/api/universe/refresh', (c) => {
+  // Shared universe: "refresh" re-copies the live snapshot (instant); a new scan can only be started in the live view.
   const started = refreshUniverse(true)
   return c.json({ started }, started ? 202 : 409)
 })
@@ -332,10 +372,17 @@ if (!process.env.NO_WORKER) {
   startWorker()
   process.once('SIGINT', shutdown)
   process.once('SIGTERM', shutdown)
+  // MODE=dual: this engine is a child of the supervisor. If the supervisor dies without a chance to stop its children
+  // (kill -9, out of memory), an orphaned live engine would keep trading unsupervised and hold its port and database.
+  const supervisor = Number(process.env.TB_SUPERVISOR_PID) || 0
+  if (supervisor) setInterval(() => { if (process.ppid !== supervisor) { console.error('[boot] the supervisor is gone, shutting down'); shutdown() } }, 2000)
   refreshUniverse(true)
   // Schedule tick: the 00:00 and 11:45 UTC slots are the only moments a new universe may be requested, and a
   // slot that fails stays due, so this also acts as the retry loop.
   setInterval(() => { try { refreshUniverse() } catch (e) { console.error('[universe]', e) } }, UNIVERSE_TICK_MS)
+  // Weekly guard: independent of the worker cycle, so a delayed cycle still gets the check once processAll has run.
+  setInterval(checkWeeklyLoss, WEEKLY_CHECK_MS)
+  checkWeeklyLoss()
   void flushNotifications()
   setInterval(() => void monitorTick().then(() => { syncPriceFeed(); return flushNotifications() }).catch((e) => console.error('[monitor]', e)), config.stopPollMs)
   // 1s websocket triggers while a position is open; the 15s monitor above stays the reconciliation backstop.
@@ -346,7 +393,9 @@ if (!process.env.NO_WORKER) {
 
 // TUNNEL=true: start the temporary Cloudflare tunnel with the app and announce its URL once connected.
 // Not tied to the worker, so the dashboard/tunnel also work with NO_WORKER=1.
-if (config.tunnel && import.meta.main) {
+// `bun run start` enters through src/main.ts, which hands over to this module (or to the dual supervisor).
+const isEntry = import.meta.main || Bun.main === new URL('./main.ts', import.meta.url).pathname
+if (config.tunnel && isEntry) {
   startTunnel()
   process.once('SIGINT', shutdown)
   process.once('SIGTERM', shutdown)

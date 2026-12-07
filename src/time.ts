@@ -8,6 +8,8 @@ export const BAR_INTERVAL = '1h'
 export const BAR_LABEL = '1h'
 export const HOUR_MS = 3600_000
 export const DAY_MS = 86_400_000
+/** One UTC calendar week. */
+export const WEEK_MS = 7 * DAY_MS
 /** Closed bars in one UTC day (24 at 1h). */
 export const BARS_PER_DAY = DAY_MS / BAR_MS
 /** Rolling candle window kept per symbol (constant storage). */
@@ -23,5 +25,10 @@ export const barIndex = (t: number) => Math.floor(t / BAR_MS)
 export const BAR_GRACE_MS = 10 * 60_000
 /** A UTC day = BARS_PER_DAY bars; the day's last bar opens at 23:00 UTC at 1h (closes at 00:00). */
 export const isDayEndBar = (t: number) => t % DAY_MS === DAY_MS - BAR_MS
+/**
+ * Start of the UTC calendar week containing `t`: Monday 00:00 UTC. Epoch day 0 (1970-01-01) was a
+ * Thursday, so a UTC week begins at `(t - 4 days) / 7 days` (exact integer maths, no timezone).
+ */
+export const weekStart = (t: number) => Math.floor((t - 4 * DAY_MS) / WEEK_MS) * WEEK_MS + 4 * DAY_MS
 /** Live mode: a closed bar is only evaluated (and its entry executed) within this long after it closed. Older bars are SKIPPED, never replayed. */
 export const LIVE_BAR_MAX_AGE_MS = 15 * 60_000
