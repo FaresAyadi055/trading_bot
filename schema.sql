@@ -1,4 +1,4 @@
--- LOCKED DATABASE SCHEMA (version 15) -- bun:sqlite
+-- LOCKED DATABASE SCHEMA (version 16) -- bun:sqlite
 -- Applied idempotently at startup (src/schema.ts). Do not change without a migration (src/migrate.ts).
 -- v1 -> v2 (strategy rewrite: Donchian + VCEB spec, any Binance USDT asset):
 --   + bot_state       one account/position/regime state row per bot (replaces bot_asset_state)
@@ -41,6 +41,9 @@
 -- v14 -> v15 (optional disable trailing):
 --   + bots.no_trailing  1 = keep the stop at its initial level (no trail / kill-switch tighten);
 --                       the stop-to-breakeven floor still applies when bots.breakeven is on
+-- v15 -> v16 (per-bot strategy):
+--   + bots.strategy  'A' | 'B'; existing bots are Donchian (A). B is Bollinger rebound/expansion and is
+--                    only offered in MODE=test for now.
 -- Scaling tables: bots, bot_state (1 row / bot), transactions, events (capped per bot).
 -- Every bot-owned table references bots(id) ON DELETE CASCADE, so deleting a bot removes its footprint.
 -- Exception: notifications is a transient outbox (rows are deleted once delivered or after 24h).
@@ -75,6 +78,7 @@ CREATE TABLE IF NOT EXISTS symbol_features (
 CREATE TABLE IF NOT EXISTS bots (
   id              TEXT PRIMARY KEY,
   name            TEXT    NOT NULL,
+  strategy        TEXT    NOT NULL DEFAULT 'A' CHECK (strategy IN ('A','B')), -- A = Donchian, B = Bollinger
   assets          TEXT    NOT NULL,     -- JSON array of symbols: the dynamic universe snapshot (plus a held symbol)
   initial_capital REAL    NOT NULL,     -- USDT capital base (changed by capital updates)
   cash            REAL    NOT NULL,     -- free USDT
@@ -104,7 +108,7 @@ CREATE TABLE IF NOT EXISTS transactions (
   bar_time    INTEGER,
   symbol      TEXT,
   action      TEXT    NOT NULL CHECK (action IN ('BUY','SELL','CAPITAL')),
-  strategy    TEXT,                     -- 'A' (Donchian)
+  strategy    TEXT,                     -- 'A' (Donchian) | 'B' (Bollinger)
   price       REAL,
   qty         REAL,
   notional    REAL,
@@ -137,7 +141,7 @@ CREATE TABLE IF NOT EXISTS notifications (
   ts       INTEGER NOT NULL,
   bot_id   TEXT,                        -- informational only (no FK: a delivered-later SELL may outlive its bot)
   kind     TEXT    NOT NULL,            -- buy|sell|entry_queued|exit_queued|tighten|blocked|daily|lifecycle|api_error
-  strategy TEXT,                        -- 'A' | 'C' | NULL
+  strategy TEXT,                        -- 'A' | 'B' | NULL
   text     TEXT    NOT NULL
 );
 
@@ -172,4 +176,4 @@ CREATE TABLE IF NOT EXISTS paper_orders (
   created_at INTEGER NOT NULL
 ) WITHOUT ROWID;
 
-INSERT OR IGNORE INTO meta (key, value) VALUES ('schema_version', '15');
+INSERT OR IGNORE INTO meta (key, value) VALUES ('schema_version', '16');

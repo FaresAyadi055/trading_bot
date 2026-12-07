@@ -1,11 +1,46 @@
-// Locked strategy configuration (Donchian-only). Source of truth: bot/BOT_SPEC.md.
+// Locked strategy configuration. Source of truth: bot/BOT_SPEC.md (A) and bot/BOT_SPEC_B.md (B).
 // No decision tree and no runtime schema: these are plain constants, so a typo is a compile error.
-export type Strat = 'A'
-export const STRATEGY_NAME: Record<Strat, string> = { A: 'Donchian' }
+export type Strat = 'A' | 'B'
+export const STRATEGY_NAME: Record<Strat, string> = { A: 'Donchian', B: 'Bollinger' }
 
 export const BULL = 2, NEUTRAL = 1, BEAR = 0
 export type RegimeState = 0 | 1 | 2
 export const STATE_NAME: Record<number, string> = { [BULL]: 'BULL', [NEUTRAL]: 'NEUTRAL', [BEAR]: 'BEAR' }
+
+/** Strategy B's two entries: R = lower-band washout reclaim, E = upper-band expansion/breakout. */
+export type BMode = 'R' | 'E'
+
+/**
+ * Strategy B is regime-adaptive: the same Bollinger events are filtered and managed differently in BULL,
+ * NEUTRAL and BEAR. The BEAR profile deliberately stays enabled (a long-only rebound strategy must trade
+ * relief rallies) but demands a deeper washout, more volume, and exits faster.
+ */
+export interface BRegime {
+  minScoreR: number
+  minScoreE: number
+  volumeMultR: number
+  volumeMultE: number
+  volumeCeilR: number
+  volumeCeilE: number
+  atrPctlR: number
+  atrPctlE: number
+  atrPctR: number
+  atrPctE: number
+  stopAtrR: number
+  stopAtrE: number
+  hardStopAtrR: number
+  hardStopAtrE: number
+  trailAtrR: number
+  trailAtrE: number
+  stagnationBars: number
+  maxHoldBarsR: number
+  maxHoldBarsE: number
+  /** Mode E additionally needs this cross-sectional relative-strength percentile (0 = off). */
+  rsPctMinE: number
+  requireEma200R: boolean
+  rsiWashout: number
+  extensionAtrE: number
+}
 
 export const P = {
   /** EMA200 with min_periods=400: 400 closed bars are required before any signal is evaluated. */
@@ -45,11 +80,66 @@ export const P = {
   },
   maxHoldBars: 48,
 
+  // ---- Bollinger rebound + expansion (B), 1h long-only, test mode only ----
+  B: {
+    bb: 20,
+    bbMult: 2.0,
+    /** Prior-bandwidth percentile window and the squeeze/expansion thresholds. */
+    bandwidthWindow: 300,
+    squeezeLookback: 5,
+    squeezePctl: 0.30,
+    expansionMult: 1.15,
+    rsi: 14,
+    /** BTC stabilization guard used only in BEAR: RSI > floor or close > EMA(fast). */
+    btcEmaFast: 50,
+    btcRsiFloor: 30,
+    washoutLookback: 3,
+    /** B needs real exit liquidity: 30-day median of hourly dollar volume (same field as the slippage tiers). */
+    minMedianHourlyUsd: 250_000,
+    stagnationMinR: 0.5,
+    /** Even with `no_cooldown`, a losing B exit waits this many bars before re-entry. */
+    lossCooldownBars: 3,
+    breakeven: { atR: 0.5, bufferAtr: 0.15, tpArmFraction: 0.5 },
+    weightsR: { washout: 0.35, volume: 0.20, volatility: 0.20, relStrength: 0.25 },
+    weightsE: { expansion: 0.30, volume: 0.25, volatility: 0.20, relStrength: 0.25 },
+    regime: {
+      [BULL]: {
+        minScoreR: 0.50, minScoreE: 0.50,
+        volumeMultR: 1.5, volumeMultE: 1.8, volumeCeilR: 5.0, volumeCeilE: 6.0,
+        atrPctlR: 0.50, atrPctlE: 0.50, atrPctR: 0.005, atrPctE: 0.005,
+        stopAtrR: 1.5, stopAtrE: 1.5, hardStopAtrR: 2.0, hardStopAtrE: 2.0,
+        trailAtrR: 1.0, trailAtrE: 1.5, stagnationBars: 12,
+        maxHoldBarsR: 36, maxHoldBarsE: 36, rsPctMinE: 0,
+        requireEma200R: false, rsiWashout: 35, extensionAtrE: 1.5,
+      },
+      [NEUTRAL]: {
+        minScoreR: 0.62, minScoreE: 0.62,
+        volumeMultR: 1.6, volumeMultE: 1.9, volumeCeilR: 5.0, volumeCeilE: 6.0,
+        atrPctlR: 0.55, atrPctlE: 0.55, atrPctR: 0.005, atrPctE: 0.005,
+        stopAtrR: 1.5, stopAtrE: 1.5, hardStopAtrR: 2.0, hardStopAtrE: 2.0,
+        trailAtrR: 1.0, trailAtrE: 1.5, stagnationBars: 10,
+        maxHoldBarsR: 30, maxHoldBarsE: 36, rsPctMinE: 0,
+        requireEma200R: true, rsiWashout: 35, extensionAtrE: 1.5,
+      },
+      [BEAR]: {
+        minScoreR: 0.72, minScoreE: 0.82,
+        volumeMultR: 2.0, volumeMultE: 2.2, volumeCeilR: 6.0, volumeCeilE: 7.0,
+        atrPctlR: 0.65, atrPctlE: 0.60, atrPctR: 0.007, atrPctE: 0.006,
+        stopAtrR: 1.5, stopAtrE: 1.25, hardStopAtrR: 1.5, hardStopAtrE: 2.0,
+        trailAtrR: 1.0, trailAtrE: 1.0, stagnationBars: 6,
+        maxHoldBarsR: 18, maxHoldBarsE: 24, rsPctMinE: 0.70,
+        requireEma200R: false, rsiWashout: 30, extensionAtrE: 1.2,
+      },
+    } as Record<number, BRegime>,
+  },
+
   score: {
     breakoutCapAtr: 1.0,
     volumeCapRatio: 3.0,
     weights: {
       A: { breakout: 0.30, volume: 0.20, efficiency: 0.25, relStrength: 0.25 },
+      // B uses P.B.weightsR / weightsE (the mode decides which components apply).
+      B: { expansion: 0.30, volume: 0.25, volatility: 0.20, relStrength: 0.25 },
     } as Record<Strat, Record<string, number>>,
   },
 
@@ -113,4 +203,14 @@ export function slipFor(symbol: string, volumeUsdMedian: number): number {
   return P.slip.illiquid
 }
 
-export const STRATEGY_VERSION = 'Donchian-40 / EMA200 / 1h long-only (BOT_SPEC)'
+export const bRegime = (state: number): BRegime => P.B.regime[state] ?? P.B.regime[NEUTRAL]!
+
+/** Stop distance settings for one B mode under the current regime. */
+export const bStopParams = (state: number, mode: BMode) => {
+  const r = bRegime(state)
+  return mode === 'E'
+    ? { stopAtr: r.stopAtrE, hardStopAtr: r.hardStopAtrE, trailAtr: r.trailAtrE, maxHoldBars: r.maxHoldBarsE }
+    : { stopAtr: r.stopAtrR, hardStopAtr: r.hardStopAtrR, trailAtr: r.trailAtrR, maxHoldBars: r.maxHoldBarsR }
+}
+
+export const STRATEGY_VERSION = 'A: Donchian-40 / EMA200 · B: Bollinger rebound+expansion (test only)'

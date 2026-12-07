@@ -1,5 +1,5 @@
 // Telegram message composition (plain text, no parse mode). Every message names the bot and, for trading
-// actions, the strategy used: Donchian (A).
+// actions, the strategy used: Donchian (A) or Bollinger (B).
 import { STRATEGY_NAME, type Strat } from './params'
 import { BAR_LABEL } from './time'
 import type { Blocked } from './strategy'
@@ -10,7 +10,7 @@ export const fmt = (n: number | null | undefined, d = 2) =>
 /** Price with precision that adapts to tiny-priced assets (PEPE, SHIB...). */
 export const px = (n: number | null | undefined) => (n == null || !Number.isFinite(n) ? 'n/a' : fmt(n, n >= 100 ? 2 : n >= 1 ? 4 : n >= 0.01 ? 6 : 8))
 export const sgn = (n: number, d = 2) => (n > 0 ? '+' : '') + fmt(n, d)
-export const strat = (s: string | null | undefined) => (s === 'A' ? `${STRATEGY_NAME[s]} (${s})` : s ?? '-')
+export const strat = (s: string | null | undefined) => (s === 'A' || s === 'B' ? `${STRATEGY_NAME[s]} (${s})` : s ?? '-')
 export const barLabel = (t: number) => new Date(t).toISOString().slice(0, 16).replace('T', ' ') + ' UTC'
 export const head = (icon: string, title: string, b: Pick<BotRow, 'id' | 'name'>) => `${icon} ${title} | bot ${b.id} (${b.name})`
 
@@ -39,7 +39,7 @@ export const msgOrderFailed = (b: Pick<BotRow, 'id' | 'name'>, side: 'BUY' | 'SE
 
 const REASON_TEXT: Record<string, string> = {
   score_below_min: 'score below regime minimum', strategy_degraded: 'strategy degraded',
-  cost_gate: 'cost gate', slot_taken: 'slot taken by a better candidate',
+  cost_gate: 'cost gate', b_filter: 'B setup filter', slot_taken: 'slot taken by a better candidate',
   min_notional: 'below minimum notional', drawdown_pause: 'drawdown pause', cooldown: 'cooldown', rolling_loss_cap: 'rolling loss cap',
   entry_expired: 'entry not executed in time', capital_guard: 'capital guard (not enough unallocated USDT in the account)', exec_failed: 'order execution failed',
 }

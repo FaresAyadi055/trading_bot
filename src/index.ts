@@ -238,7 +238,7 @@ app.get('/api/status', (c) => {
   const uni = universeStatus()
   return c.json({
     now: Date.now(), nextBarAt: (Math.floor(Date.now() / BAR_MS) + 1) * BAR_MS, strategy: STRATEGY_VERSION,
-    strategies: STRATEGY_NAME, regimeAnchor: P.regimeAnchor, binanceBase: config.dataBase, binanceWs: config.binanceWs, executionBase: config.executionBase, mode: config.mode, exchange: getExchange().name, live: rt.live,
+    strategies: STRATEGY_NAME, bAvailable: config.mode === 'test', regimeAnchor: P.regimeAnchor, binanceBase: config.dataBase, binanceWs: config.binanceWs, executionBase: config.executionBase, mode: config.mode, exchange: getExchange().name, live: rt.live,
     feed: { symbols: currentPriceFeed()?.symbols() ?? [], health: currentPriceFeed()?.health() ?? 'down' },
     auth: c.auth, secure: isSecureRequest(c),
     universe: { shared: uni.shared, selected: uni.selected.length, max: uni.maxAssets, candidates: uni.candidates, updatedAt: uni.updatedAt, updatedBar: uni.updatedBar, progress: getMeta('universe_progress'), error: getMeta('universe_error') },

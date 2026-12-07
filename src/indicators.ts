@@ -57,6 +57,31 @@ export function donchianLow(l: number[], n: number): number[] {
   return out
 }
 
+/** Wilder RSI over `n` bars (first value at index n; NaN before). */
+export function rsi(c: number[], n: number): number[] {
+  const out = nanArr(c.length)
+  let avgGain = 0, avgLoss = 0
+  for (let i = 1; i < c.length; i++) {
+    const d = c[i]! - c[i - 1]!
+    const gain = d > 0 ? d : 0
+    const loss = d < 0 ? -d : 0
+    if (i <= n) {
+      avgGain += gain
+      avgLoss += loss
+      if (i === n) {
+        avgGain /= n
+        avgLoss /= n
+        out[i] = avgLoss > 0 ? 100 - 100 / (1 + avgGain / avgLoss) : 100
+      }
+    } else {
+      avgGain = (avgGain * (n - 1) + gain) / n
+      avgLoss = (avgLoss * (n - 1) + loss) / n
+      out[i] = avgLoss > 0 ? 100 - 100 / (1 + avgGain / avgLoss) : 100
+    }
+  }
+  return out
+}
+
 /** Rolling mean over the window ending at i (inclusive). */
 export function sma(x: number[], n: number): number[] {
   const out = nanArr(x.length)

@@ -53,7 +53,7 @@ input[type=range]:focus-visible{outline:2px solid var(--acc);outline-offset:4px}
 <dialog id="dlg"></dialog>
 <script>
 'use strict';
-const SN={A:'Donchian'};
+const SN={A:'Donchian',B:'Bollinger'};
 const $=(s)=>document.querySelector(s);
 const esc=(s)=>String(s??'').replace(/[&<>"']/g,(c)=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const fmt=(n,d=2)=>n==null||!isFinite(n)?'–':Number(n).toLocaleString('en-US',{maximumFractionDigits:d,minimumFractionDigits:d});
@@ -245,8 +245,8 @@ function botCard(b){
     </div>
     <div class="k" style="margin-top:12px">Equity curve (USDT, per closed trade, last point marked live)</div>${spark(s.curve)}
     <div class="k" style="margin:10px 0 4px">Regime &amp; account protections</div>
-    <div class="scroll"><table><tr><th>Regime</th><th>Min score</th><th>Cooldown</th><th>Paused</th><th>Loss streak</th><th>Rolling R</th><th>Drawdown</th><th>Frozen</th><th>Signals A</th><th>Blocked</th></tr>
-    <tr><td>${b.account.regime}</td><td>${fmt(b.account.minScore)}</td><td>${b.noCooldown?'off':b.account.cooldownLeft}</td><td>${b.account.paused?'yes':'no'}</td><td>${b.account.consecutiveLosses}</td><td>${fmt(b.account.weekR)}</td><td>${fmt(b.account.drawdownPct*100,1)}%</td><td>${b.account.frozen.A?'Donchian':'–'}</td><td>${b.counters.executedA||0} trades</td><td>${Object.entries(b.counters).filter(([k])=>k.startsWith('blocked_')).reduce((a,[,v])=>a+v,0)}</td></tr></table></div>
+    <div class="scroll"><table><tr><th>Regime</th><th>Min score</th><th>Cooldown</th><th>Paused</th><th>Loss streak</th><th>Rolling R</th><th>Drawdown</th><th>Frozen</th><th>Signals ${esc(b.strategy)}</th><th>Blocked</th></tr>
+    <tr><td>${b.account.regime}</td><td>${fmt(b.account.minScore)}</td><td>${b.noCooldown&&b.strategy!=='B'?'off':b.account.cooldownLeft}</td><td>${b.account.paused?'yes':'no'}</td><td>${b.account.consecutiveLosses}</td><td>${fmt(b.account.weekR)}</td><td>${fmt(b.account.drawdownPct*100,1)}%</td><td>${b.account.frozen[b.strategy]?SN[b.strategy]||esc(b.strategy):'–'}</td><td>${b.counters['executed'+b.strategy]||0} trades</td><td>${Object.entries(b.counters).filter(([k])=>k.startsWith('blocked_')).reduce((a,[,v])=>a+v,0)}</td></tr></table></div>
     <div class="k" style="margin-top:6px">Data pulled for this bot: ${b.tracking.pulled.length?esc(b.tracking.pulled.slice(0,12).join(', '))+(b.tracking.pulled.length>12?'…':''):'–'}${b.tracking.paused.length?` · paused while in a trade: ${b.tracking.paused.length}`:''}</div>
     <div class="k" style="margin:10px 0 4px">Transaction log</div>
     <div class="scroll"><table><tr><th>Time</th><th>Asset</th><th>Side</th><th>Strat</th><th>Price</th><th>Qty</th><th>P/L USDT</th><th>P/L %</th><th>R</th><th>Exit</th><th>Cash</th></tr>
@@ -255,7 +255,7 @@ function botCard(b){
   return `<div class="card" data-id="${b.id}">
     <div class="row" style="justify-content:space-between">
       <div class="row"><strong>${esc(b.name)}</strong><span class="mut">#${b.id}</span>
-        <span class="badge ${b.status==='active'?'on':'off'}">${b.status}</span><span class="badge">${b.mode}</span>${b.takeProfitPct?`<span class="badge wait" title="auto-exit at +${fmt(b.takeProfitPct,1)}% of entry capital">TP +${fmt(b.takeProfitPct,1)}%</span>`:''}${b.breakeven?'<span class="badge wait" title="stop floored at net breakeven after +0.5R (or 50% of the TP), then trails up">BE</span>':''}${b.noTrailing?'<span class="badge" title="trailing disabled: the stop stays at its initial level (the breakeven floor still applies when enabled)">no trail</span>':''}${b.noCooldown?'<span class="badge" title="post-exit cooldown disabled">no CD</span>':''}
+        <span class="badge ${b.status==='active'?'on':'off'}">${b.status}</span><span class="badge" title="strategy ${esc(b.strategy)}">${esc(b.strategyName||SN[b.strategy]||b.strategy)} (${esc(b.strategy)})</span><span class="badge">${b.mode}</span>${b.takeProfitPct?`<span class="badge wait" title="auto-exit at +${fmt(b.takeProfitPct,1)}% of entry capital">TP +${fmt(b.takeProfitPct,1)}%</span>`:''}${b.breakeven?'<span class="badge wait" title="stop floored at net breakeven after +0.5R (or 50% of the TP), then trails up">BE</span>':''}${b.noTrailing?'<span class="badge" title="trailing disabled: the stop stays at its initial level (the breakeven floor still applies when enabled)">no trail</span>':''}${b.noCooldown?'<span class="badge" title="post-exit cooldown disabled">no CD</span>':''}
         ${b.assets.slice(0,8).map(a=>`<span class="badge ${b.tracking.paused.includes(a)?'wait':''}" title="${b.tracking.paused.includes(a)?'not pulled while the bot is in a trade':''}">${a.replace('USDT','')}</span>`).join('')}${b.assets.length>8?`<span class="badge">+${b.assets.length-8}</span>`:''} ${pend}</div>
       <div class="row">
         ${b.status==='active'?`<button data-act="deactivate" data-id="${b.id}">Deactivate…</button>`:`<button class="pri" data-act="activate" data-id="${b.id}">Activate</button>`}
@@ -350,8 +350,13 @@ document.addEventListener('click',async(e)=>{
   try{
     if(act==='switch-mode')switchView();
     else if(act==='logout'){stopPrices();await fetch('/api/session',{method:'DELETE',credentials:'same-origin'});authed=false;booted=true;render()}
-    else if(act==='create')modal(`<h3 style="margin-top:0">New bot</h3><label>Name (optional)</label><input id="n" style="width:100%"><label>Trading universe — the dynamic filter selects ${universe?.selected?.length??0} asset(s) right now; the bot follows it automatically (one trade at a time, best signal wins)</label><label>Capital (USDT)${room()}</label><input id="c" type="number" min="1" step="0.01" inputmode="decimal" value="1000" style="width:100%">
-      <div class="mut" style="font-size:12px;margin-top:4px">Every entry commits the whole cash balance: the capital allocation is the risk budget. The initial stop is 2 ATR, trailed on 1h closes.</div>
+    else if(act==='create'){
+      const testMode=status?.bAvailable===true;
+      modal(`<h3 style="margin-top:0">New bot</h3><label>Name (optional)</label><input id="n" style="width:100%">
+      <label>Strategy</label><select id="st" style="width:100%"><option value="A">A · Donchian — 40-bar breakout above EMA200</option><option value="B" ${testMode?'':'disabled'}>B · Bollinger — 1h rebound / expansion${testMode?'':' (test mode only)'}</option></select>
+      <div class="mut" style="font-size:12px">A rides sustained trends. B targets short 10–20% spikes: lower-band washout reclaims and upper-band squeeze/expansion breaks, long-only on the same dynamic universe.</div>
+      <label>Trading universe — the dynamic filter selects ${universe?.selected?.length??0} asset(s) right now; the bot follows it automatically (one trade at a time, best signal wins)</label><label>Capital (USDT)${room()}</label><input id="c" type="number" min="1" step="0.01" inputmode="decimal" value="1000" style="width:100%">
+      <div class="mut" style="font-size:12px;margin-top:4px">Every entry commits the whole cash balance: the capital allocation is the risk budget. A uses a 2 ATR stop; B uses a 1.25–2 ATR regime stop and exits faster.</div>
       <div style="margin-top:14px;border-top:1px solid var(--line);padding-top:10px">
         <label style="display:flex;align-items:flex-start;gap:8px;cursor:pointer"><input id="be" type="checkbox" style="width:auto;margin-top:3px"><span><strong>Stop-to-breakeven</strong><br><span class="mut" style="font-size:12px">After +0.5R of unrealized profit (or 50% of the way to the take-profit when one is set), move both stops to net breakeven (+0.15 ATR) and let them trail up from there. Applies to an open trade too.</span></span></label>
         <label style="display:flex;align-items:flex-start;gap:8px;cursor:pointer;margin-top:10px"><input id="nt" type="checkbox" style="width:auto;margin-top:3px"><span><strong>Disable trailing</strong><br><span class="mut" style="font-size:12px">Lock the stop at its initial 2 ATR level instead of trailing it on 1h closes. If stop-to-breakeven is enabled, the stop still moves to the net-breakeven floor. Applies to an open trade too; a stop that already trailed stays where it is.</span></span></label>
@@ -367,15 +372,27 @@ document.addEventListener('click',async(e)=>{
         <div class="row" style="gap:6px"><input id="tpn" type="number" min="0" max="200" step="0.5" inputmode="decimal" value="0" style="width:96px" aria-label="Take-profit percent"><span class="mut">%</span><span class="mut" style="font-size:12px">Type a value for precise control.</span></div>
         <div class="mut" style="font-size:12px">Auto-exits when the position reaches this PnL. 0 = disabled. Base: current capital.</div>
       </div>`,
-      ()=>api('POST','/bots',{name:dlg.querySelector('#n').value||undefined,capital:+dlg.querySelector('#c').value,takeProfitPct:+dlg.querySelector('#tp').value,breakeven:dlg.querySelector('#be').checked,noTrailing:dlg.querySelector('#nt').checked,noCooldown:dlg.querySelector('#nc').checked}),'Create',
-      ()=>wireTakeProfit(dlg, () => Math.max(0, +dlg.querySelector('#c').value||0)));
+      ()=>api('POST','/bots',{name:dlg.querySelector('#n').value||undefined,strategy:dlg.querySelector('#st').value,capital:+dlg.querySelector('#c').value,takeProfitPct:+dlg.querySelector('#tp').value,breakeven:dlg.querySelector('#be').checked,noTrailing:dlg.querySelector('#nt').checked,noCooldown:dlg.querySelector('#nc').checked}),'Create',
+      ()=>{
+        wireTakeProfit(dlg, () => Math.max(0, +dlg.querySelector('#c').value||0));
+        // B presets: take the spike profits fast, allow immediate re-entry, no breakeven floor, keep the trail.
+        const apply=()=>{
+          if(dlg.querySelector('#st').value!=='B')return;
+          const tp=dlg.querySelector('#tp'),tpn=dlg.querySelector('#tpn');
+          tp.value='12';tpn.value='12';tp.dispatchEvent(new Event('input'));
+          dlg.querySelector('#nc').checked=true;
+          dlg.querySelector('#be').checked=false;
+          dlg.querySelector('#nt').checked=false;
+        };
+        dlg.querySelector('#st').onchange=apply;
+      });}
     else if(act==='activate'){await api('POST','/bots/'+id+'/activate');refresh()}
     else if(act==='deactivate')modal(`<h3 style="margin-top:0">Deactivate ${esc(b.name)}</h3><label>When</label><select id="w" style="width:100%"><option value="after_exit">After the current trade exits${b.position?'':' (flat → immediate)'}</option><option value="now">Now (closes any open position at market)</option></select>`,
       ()=>api('POST','/bots/'+id+'/deactivate',{when:dlg.querySelector('#w').value}),'Deactivate');
     else if(act==='exit')modal(`<h3 style="margin-top:0">Exit ${esc(b.name)} now?</h3>
       <p class="mut">Sends a market sell for the open <strong>${esc(b.position?.symbol||'')}</strong> position${b.position?` (${fmt(b.position.qty,6)} @ ${fmt(b.position.entryFill,4)})`:''}, cancels its resting stop-loss and books the real fill. This cannot be undone.</p>`,
       ()=>api('POST','/bots/'+id+'/exit'),'Exit now');
-    else if(act==='edit')modal(`<h3 style="margin-top:0">Edit ${esc(b.name)}</h3><label>Name</label><input id="n" value="${esc(b.name)}" style="width:100%"><label>Capital base (USDT) — applied when flat; an increase must fit the unallocated capital${room()}</label><input id="c" type="number" min="1" step="0.01" inputmode="decimal" value="${b.initialCapital}" style="width:100%">
+    else if(act==='edit')modal(`<h3 style="margin-top:0">Edit ${esc(b.name)}</h3><div class="mut" style="font-size:12px;margin-bottom:8px">Strategy: <strong>${esc(b.strategyName||SN[b.strategy]||b.strategy)} (${esc(b.strategy)})</strong> — fixed for the life of the bot; create a new bot to switch.</div><label>Name</label><input id="n" value="${esc(b.name)}" style="width:100%"><label>Capital base (USDT) — applied when flat; an increase must fit the unallocated capital${room()}</label><input id="c" type="number" min="1" step="0.01" inputmode="decimal" value="${b.initialCapital}" style="width:100%">
       <div style="margin-top:14px;border-top:1px solid var(--line);padding-top:10px">
         <label style="display:flex;align-items:flex-start;gap:8px;cursor:pointer"><input id="be" type="checkbox" style="width:auto;margin-top:3px" ${b.breakeven?'checked':''}><span><strong>Stop-to-breakeven</strong><br><span class="mut" style="font-size:12px">After +0.5R of unrealized profit (or 50% of the way to the take-profit when one is set), move both stops to net breakeven (+0.15 ATR) and let them trail up from there. Applies to an open trade too.</span></span></label>
         <label style="display:flex;align-items:flex-start;gap:8px;cursor:pointer;margin-top:10px"><input id="nt" type="checkbox" style="width:auto;margin-top:3px" ${b.noTrailing?'checked':''}><span><strong>Disable trailing</strong><br><span class="mut" style="font-size:12px">Lock the stop at its initial 2 ATR level instead of trailing it on 1h closes. If stop-to-breakeven is enabled, the stop still moves to the net-breakeven floor. Applies to an open trade too; a stop that already trailed stays where it is.</span></span></label>

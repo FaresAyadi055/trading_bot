@@ -6,7 +6,7 @@ import * as M from './messages'
 import { P, STATE_NAME } from './params'
 import { newDay } from './engine'
 import { barIndex } from './time'
-import { effectiveMinScore } from './strategy'
+import { effectiveMinScore, effectiveMinScoreB } from './strategy'
 import { universeFunnel, universeRows } from './universe_store'
 import type { BotRow, BotState } from './types'
 
@@ -54,7 +54,7 @@ export function buildDailySummary(bot: BotRow, st: BotState, rows: Map<string, R
   const flags: string[] = []
   if (st.pauseUntil != null) flags.push(`drawdown pause (${Math.max(0, st.pauseUntil - bar)} bars left)`)
   if (st.cooldown > 0) flags.push(`cooldown ${st.cooldown} bars`)
-  if (st.frozenUntil.A > bar) flags.push('Donchian frozen')
+  if (st.frozenUntil[bot.strategy] > bar) flags.push(`${M.strat(bot.strategy)} frozen`)
   const weekR = st.closedR.filter((x) => x.bar > bar - P.lossWindowBars).reduce((a, x) => a + x.r, 0)
   const lossWindowLabel = `${Number((P.lossWindowBars * BAR_MS / HOUR_MS).toFixed(1))}h` // rolling-loss window, in wall-clock hours
   const position = pos
@@ -92,13 +92,13 @@ export function buildDailySummary(bot: BotRow, st: BotState, rows: Map<string, R
     '',
     `Status: ${bot.status} · ${position}`,
     `Equity ${M.fmt(equity)} USDT · P/L ${M.sgn(pnl)} (${M.sgn((pnl / bot.initial_capital) * 100)}%) · cash ${M.fmt(bot.cash)}`,
-    `Regime ${STATE_NAME[st.regime.state]} (min score ${M.fmt(effectiveMinScore(st.regime.state, bot.assets.length))}) · ${lossWindowLabel} R ${M.sgn(weekR)}`,
+    `Regime ${STATE_NAME[st.regime.state]} (min score ${M.fmt(bot.strategy === 'B' ? effectiveMinScoreB(st.regime.state, 'R') : effectiveMinScore(st.regime.state, bot.assets.length))}) · ${lossWindowLabel} R ${M.sgn(weekR)}`,
     flags.length ? `Protections: ${flags.join(', ')}` : 'Protections: none active',
     bot.pending_action.length ? `Scheduled: ${bot.pending_action.map((a) => a.type.replace('_', ' ')).join(', ')} after exit` : '',
     '',
     `Today: ${d.trades} closed trade(s), ${M.sgn(d.pnl)} USDT`,
     actions,
-    `Signals A: ${d.signals.A} · blocked: ${blocked}`,
+    `Signals ${bot.strategy}: ${d.signals[bot.strategy]} · blocked: ${blocked}`,
     '',
     'Universe filter',
     universeSummary(),

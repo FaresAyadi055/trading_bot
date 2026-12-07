@@ -1,5 +1,5 @@
-import type { Strat } from './params'
-export type { Strat }
+import type { BMode, Strat } from './params'
+export type { BMode, Strat }
 /** Any Binance spot USDT pair, e.g. "BTCUSDT", "PEPEUSDT". */
 export type Symbol = string
 export interface Candle { t: number; o: number; h: number; l: number; c: number; v: number }
@@ -7,6 +7,8 @@ export interface Candle { t: number; o: number; h: number; l: number; c: number;
 export interface Position {
   symbol: Symbol
   strategy: Strat
+  /** Strategy B only: which entry mode opened the trade (drives stops / trail / time stop). */
+  mode?: BMode
   entryTs: number          // open time of the bar the order filled on
   entryFill: number
   qty: number
@@ -30,6 +32,8 @@ export interface PendingOrder {
   kind: 'entry' | 'exit'
   symbol: Symbol
   strategy: Strat
+  /** Strategy B only: entry mode frozen at the signal bar. */
+  mode?: BMode
   queuedBar: number        // absolute bar index of the decision bar
   // entry only (frozen at the signal bar)
   score?: number; atr?: number; stopAtr?: number; slip?: number
@@ -41,7 +45,7 @@ export interface RegimeRec { state: 0 | 1 | 2; pending: number | null; count: nu
 export interface DayLog {
   startBar: number                         // absolute bar index of the first bar of the accumulation
   lines: string[]                          // human-readable actions (capped)
-  signals: { A: number }
+  signals: { A: number; B: number }
   blocked: Record<string, number>          // reason -> count of blocked signals
   trades: number; pnl: number
 }
@@ -54,8 +58,8 @@ export interface BotState {
   pauseUntil: number | null                // bar index; entries blocked while set
   cooldown: number
   consecutiveLosses: number
-  frozenUntil: { A: number }               // bar index until which the strategy is degraded
-  rHistory: { A: number[] }                // last `degradeWindow` R
+  frozenUntil: { A: number; B: number }    // bar index until which the strategy is degraded
+  rHistory: { A: number[]; B: number[] }   // last `degradeWindow` R
   closedR: { bar: number; r: number }[]    // trades closed within the rolling loss window
   regime: RegimeRec
   counters: Record<string, number>
@@ -68,6 +72,8 @@ export interface BotState {
 export interface BotRow {
   id: string
   name: string
+  /** Which strategy this bot runs: A = Donchian, B = Bollinger rebound/expansion (test mode only). */
+  strategy: Strat
   assets: Symbol[]                          // snapshot of the dynamic universe (plus a held symbol)
   initial_capital: number
   cash: number

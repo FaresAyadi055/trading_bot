@@ -5,7 +5,7 @@ import { config } from './config'
 import { closePosition, newBotState, newDay, takeProfitPrice } from './engine'
 import * as M from './messages'
 import { STATE_NAME, STRATEGY_NAME, P } from './params'
-import { effectiveMinScore } from './strategy'
+import { effectiveMinScore, effectiveMinScoreB } from './strategy'
 import { rt } from './runtime'
 import { assertAllocatable, assertBacked, recentFree } from './capital'
 import { selectedUniverse } from './universe_store'
@@ -19,10 +19,10 @@ export { HttpError }
 /** Fill fields added after v3 so an old bot_state row can be read safely. */
 function normalizeState(raw: any): BotState {
   const st = raw as BotState
-  st.frozenUntil = { A: st.frozenUntil?.A ?? 0 }
-  st.rHistory = { A: st.rHistory?.A ?? [] }
-  if (st.day?.signals) st.day.signals = { A: st.day.signals.A ?? 0 }
-  if (st.pending && st.pending.strategy !== 'A') st.pending = null
+  st.frozenUntil = { A: st.frozenUntil?.A ?? 0, B: st.frozenUntil?.B ?? 0 }
+  st.rHistory = { A: st.rHistory?.A ?? [], B: st.rHistory?.B ?? [] }
+  if (st.day?.signals) st.day.signals = { A: st.day.signals.A ?? 0, B: st.day.signals.B ?? 0 }
+  if (st.pending && st.pending.strategy !== 'A' && st.pending.strategy !== 'B') st.pending = null
   if (st.position) {
     const p = st.position
     p.slip ??= P.slip.mid
@@ -35,6 +35,7 @@ function normalizeState(raw: any): BotState {
 }
 const parseBot = (r: any): BotRow => ({
   ...r,
+  strategy: r.strategy === 'B' ? 'B' : 'A',
   assets: JSON.parse(r.assets),
   tp_pct: r.tp_pct == null || !(Number(r.tp_pct) > 0) ? null : Number(r.tp_pct),
   breakeven: !!r.breakeven,
@@ -50,8 +51,8 @@ export const listBots = (): BotRow[] => db.query('SELECT * FROM bots ORDER BY cr
 
 export function saveBot(b: BotRow) {
   b.updated_at = Date.now()
-  db.query('UPDATE bots SET name=?, assets=?, initial_capital=?, cash=?, tp_pct=?, breakeven=?, no_trailing=?, no_cooldown=?, status=?, pending_action=?, updated_at=? WHERE id=?')
-    .run(b.name, JSON.stringify(b.assets), b.initial_capital, b.cash, b.tp_pct ?? null, b.breakeven ? 1 : 0, b.no_trailing ? 1 : 0, b.no_cooldown ? 1 : 0, b.status, b.pending_action.length ? JSON.stringify(b.pending_action) : null, b.updated_at, b.id)
+  db.query('UPDATE bots SET name=?, strategy=?, assets=?, initial_capital=?, cash=?, tp_pct=?, breakeven=?, no_trailing=?, no_cooldown=?, status=?, pending_action=?, updated_at=? WHERE id=?')
+    .run(b.name, b.strategy, JSON.stringify(b.assets), b.initial_capital, b.cash, b.tp_pct ?? null, b.breakeven ? 1 : 0, b.no_trailing ? 1 : 0, b.no_cooldown ? 1 : 0, b.status, b.pending_action.length ? JSON.stringify(b.pending_action) : null, b.updated_at, b.id)
 }
 export interface Loaded { st: BotState; last: number | null }
 export function loadState(botId: string): Loaded {
@@ -119,6 +120,9 @@ export function syncUniverseToBots() {
 // ---------- lifecycle ----------
 /** `free` = real free USDT of the account (fresh). Required in live mode: the new bot's capital must fit into the unallocated capital. */
 export function createBot(input: CreateInput, free?: number): BotRow {
+  if (input.strategy === 'B' && (config.mode !== 'test' || rt.live)) {
+    throw new HttpError(400, 'strategy_b_unavailable: strategy B is only available in test (paper) mode')
+  }
   if (rt.live) {
     if (free === undefined) throw new HttpError(503, 'binance_unavailable: account balance is required to allocate capital')
     assertAllocatable(free, input.capital, `bot capital ${input.capital}`)
@@ -126,7 +130,7 @@ export function createBot(input: CreateInput, free?: number): BotRow {
   const now = Date.now()
   const assets = selectedUniverse()
   const bot: BotRow = {
-    id: randomBytes(4).toString('hex'), name: input.name ?? '', assets, initial_capital: input.capital, cash: input.capital,
+    id: randomBytes(4).toString('hex'), name: input.name ?? '', strategy: input.strategy === 'B' ? 'B' : 'A', assets, initial_capital: input.capital, cash: input.capital,
     tp_pct: input.takeProfitPct && input.takeProfitPct > 0 ? input.takeProfitPct : null,
     breakeven: input.breakeven === true,
     no_trailing: input.noTrailing === true,
@@ -136,12 +140,13 @@ export function createBot(input: CreateInput, free?: number): BotRow {
   if (!bot.name) bot.name = `bot-${bot.id}`
   const live = lastClosedBar(now) // live from the next closed bar, no historical backfill
   tx(() => {
-    db.query('INSERT INTO bots(id,name,assets,initial_capital,cash,tp_pct,breakeven,no_trailing,no_cooldown,status,pending_action,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,NULL,?,?)')
-      .run(bot.id, bot.name, JSON.stringify(bot.assets), bot.initial_capital, bot.cash, bot.tp_pct ?? null, bot.breakeven ? 1 : 0, bot.no_trailing ? 1 : 0, bot.no_cooldown ? 1 : 0, bot.status, now, now)
+    db.query('INSERT INTO bots(id,name,strategy,assets,initial_capital,cash,tp_pct,breakeven,no_trailing,no_cooldown,status,pending_action,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,NULL,?,?)')
+      .run(bot.id, bot.name, bot.strategy, JSON.stringify(bot.assets), bot.initial_capital, bot.cash, bot.tp_pct ?? null, bot.breakeven ? 1 : 0, bot.no_trailing ? 1 : 0, bot.no_cooldown ? 1 : 0, bot.status, now, now)
     saveState(bot.id, newBotState(bot.cash, barIndex(live)), live)
+    const beCfg = bot.strategy === 'B' ? P.B.breakeven : P.A.breakeven
     const fx = newFx()
-    fx.events.push({ ts: now, kind: 'created', symbol: null, detail: `universe ${bot.assets.length} asset(s) capital ${bot.cash}` })
-    if (bot.status === 'active') fx.notes.push({ kind: 'lifecycle', text: M.msgLifecycle('🤖', 'BOT STARTED', bot, `Dynamic universe: ${bot.assets.length} asset(s)\nCapital ${M.fmt(bot.cash)} USDT · strategy Donchian (A)\nWhole cash per entry (the capital allocation is the risk budget)${bot.tp_pct ? `\nTake-profit: +${M.fmt(bot.tp_pct, 1)}% of entry capital` : ''}${bot.breakeven ? `\nStop-to-breakeven: on (+${M.fmt(P.A.breakeven.atR, 1)}R -> net breakeven + ${M.fmt(P.A.breakeven.bufferAtr, 2)} ATR)` : ''}${bot.no_trailing ? '\nTrailing: disabled (stop stays at the initial level; the breakeven floor still applies when on)' : ''}${bot.no_cooldown ? '\nCooldown: disabled' : ''}`) })
+    fx.events.push({ ts: now, kind: 'created', symbol: null, detail: `${bot.strategy} universe ${bot.assets.length} asset(s) capital ${bot.cash}` })
+    if (bot.status === 'active') fx.notes.push({ kind: 'lifecycle', text: M.msgLifecycle('🤖', 'BOT STARTED', bot, `Dynamic universe: ${bot.assets.length} asset(s)\nCapital ${M.fmt(bot.cash)} USDT · strategy ${M.strat(bot.strategy)}\nWhole cash per entry (the capital allocation is the risk budget)${bot.tp_pct ? `\nTake-profit: +${M.fmt(bot.tp_pct, 1)}% of entry capital` : ''}${bot.breakeven ? `\nStop-to-breakeven: on (+${M.fmt(beCfg.atR, 1)}R -> net breakeven + ${M.fmt(beCfg.bufferAtr, 2)} ATR)` : ''}${bot.no_trailing ? '\nTrailing: disabled (stop stays at the initial level; the breakeven floor still applies when on)' : ''}${bot.no_cooldown ? '\nCooldown: disabled' : ''}`) })
     writeFx(bot.id, fx)
   })
   return bot
@@ -342,11 +347,12 @@ export function botView(b: BotRow) {
   const basis = b.cash + (pos?.notional ?? 0) // realised equity (open position at cost)
   const pulled = b.status === 'active' ? trackSet(b, st) : []
   const tpPx = pos ? takeProfitPrice(b, pos) : null
+  const beCfg = b.strategy === 'B' ? P.B.breakeven : P.A.breakeven
   const beArmed = !!(b.breakeven && pos && (tpPx != null
-    ? pos.highestHigh >= pos.entryFill + P.A.breakeven.tpArmFraction * (tpPx - pos.entryFill)
-    : pos.maxUnrealizedR >= P.A.breakeven.atR))
+    ? pos.highestHigh >= pos.entryFill + beCfg.tpArmFraction * (tpPx - pos.entryFill)
+    : pos.maxUnrealizedR >= beCfg.atR))
   return {
-    id: b.id, name: b.name, mode: 'universe', assets: b.assets, status: b.status,
+    id: b.id, name: b.name, strategy: b.strategy, strategyName: STRATEGY_NAME[b.strategy], mode: 'universe', assets: b.assets, status: b.status,
     takeProfitPct: b.tp_pct, takeProfitPrice: tpPx,
     breakeven: b.breakeven, breakevenArmed: beArmed, noTrailing: b.no_trailing, noCooldown: b.no_cooldown,
     initialCapital: b.initial_capital, cash: b.cash, equity, lastPrice: px, realizedPnl: realized.p, closedTrades: realized.n,
@@ -356,11 +362,12 @@ export function botView(b: BotRow) {
     pendingActions: b.pending_action, createdAt: b.created_at, updatedAt: b.updated_at, lastProcessedBar: last,
     tracking: { pulled, paused: b.status === 'active' ? b.assets.filter((s) => !pulled.includes(s)) : [] },
     account: {
-      regime: STATE_NAME[st.regime.state], minScore: effectiveMinScore(st.regime.state, b.assets.length),
-      cooldownLeft: b.no_cooldown ? 0 : st.cooldown, paused: st.pauseUntil != null, pauseUntilBar: st.pauseUntil, consecutiveLosses: st.consecutiveLosses,
+      regime: STATE_NAME[st.regime.state],
+      minScore: b.strategy === 'B' ? effectiveMinScoreB(st.regime.state, 'R') : effectiveMinScore(st.regime.state, b.assets.length),
+      cooldownLeft: b.strategy === 'B' || !b.no_cooldown ? st.cooldown : 0, paused: st.pauseUntil != null, pauseUntilBar: st.pauseUntil, consecutiveLosses: st.consecutiveLosses,
       peak: st.peak, drawdownPct: st.peak > 0 ? Math.max(0, 1 - basis / st.peak) : 0,
       weekR: st.closedR.filter((x) => x.bar > bar - P.lossWindowBars).reduce((a, x) => a + x.r, 0),
-      frozen: { A: st.frozenUntil.A > bar },
+      frozen: { A: st.frozenUntil.A > bar, B: st.frozenUntil.B > bar },
     },
     counters: st.counters,
   }

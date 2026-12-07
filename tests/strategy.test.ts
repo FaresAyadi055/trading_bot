@@ -5,8 +5,11 @@ import type { Row } from '../src/features'
 
 const row = (over: Partial<Row> = {}): Row => ({
   symbol: 'BTCUSDT', t: 0, open: 100, high: 101, low: 99, close: 100, volume: 1,
-  ema200: 90, atr14: 1, donchian40: 95, donchianLow40: 80, volRatio: 2, persistenceEr: 0.8, relReturn: 0.1,
-  atrPctPctl: 0.9, volumeUsdMedian: 500_000_000, dataOk: true, signalA: true, ...over,
+  ema200: 90, ema50: 95, atr14: 1, donchian40: 95, donchianLow40: 80, volRatio: 2, persistenceEr: 0.8, relReturn: 0.1,
+  atrPctPctl: 0.9, volumeUsdMedian: 500_000_000,
+  bbMid: 100, bbUpper: 102, bbLower: 98, bbWidth: 0.04, bbWidthSma20: 0.035, bbWidthPctl: 0.6,
+  bbPctB: 0.5, rsi14: 50, rsi14Prev: 48, bSqueeze: false, bExpansion: true, bWashoutLow: 98, signalB: 0,
+  dataOk: true, signalA: true, ...over,
 })
 
 test('cost gate: cost is measured against the worst-case stop distance, not the ATR multiplier', () => {
@@ -23,7 +26,7 @@ test('cost gate: cost is measured against the worst-case stop distance, not the 
 test('cost gate: low-volatility breakouts are blocked instead of silently passing', () => {
   // 0.3% ATR -> 0.85% worst-case stop; a 0.5% round trip is 59% of R, above the 52.5% cap.
   const low = row({ atr14: 0.3 })
-  const { pick, blocked } = evaluateSymbol(low, 0.9, 0.4, { A: false })
+  const { pick, blocked } = evaluateSymbol('A', low, 0.9, { A: false, B: false }, { state: 2 })
   expect(pick).toBeNull()
   expect(blocked.map((b) => b.reason)).toContain('cost_gate')
   expect(blocked[0]!.detail).toContain('cost')
@@ -34,7 +37,7 @@ test('cost gate: a typical 0.5% ATR breakout passes; the gate is still a real fi
   const m = costMetrics(row({ atr14: 0.5 }))
   expect(m.costInR).toBeCloseTo(0.4, 10)
   expect(m.costInR).toBeLessThan(P.maxCostInR)
-  expect(evaluateSymbol(row({ atr14: 0.5 }), 0.9, 0.4, { A: false }).pick).not.toBeNull()
+  expect(evaluateSymbol('A', row({ atr14: 0.5 }), 0.9, { A: false, B: false }, { state: 2 }).pick).not.toBeNull()
   // The gate is still a real filter: 0.3% is above the cap.
   expect(costMetrics(row({ atr14: 0.3 })).costInR).toBeGreaterThan(P.maxCostInR)
 })
@@ -65,7 +68,7 @@ test('cost gate: the 2 ATR thresholds are ~0.35% / 0.51% / 0.67% / 0.83% ATR by 
 
 test('cost gate: normal-volatility breakouts still pass', () => {
   const ok = row({ atr14: 2 })
-  const { pick, blocked } = evaluateSymbol(ok, 0.9, 0.4, { A: false })
+  const { pick, blocked } = evaluateSymbol('A', ok, 0.9, { A: false, B: false }, { state: 2 })
   expect(blocked).toEqual([])
   expect(pick).not.toBeNull()
   expect(pick!.costInR).toBeCloseTo(0.005 / 0.0425, 10)
@@ -79,7 +82,7 @@ test('cost gate: the Donchian band does not change the stop distance (whole-cash
   expect(m.costInR).toBeCloseTo(0.005 / 0.0225, 10)
   // A low-volatility breakout is rejected for every bot.
   const low = row({ atr14: 0.3, donchianLow40: 80 })
-  expect(evaluateSymbol(low, 0.9, 0.4, { A: false }).pick).toBeNull()
+  expect(evaluateSymbol('A', low, 0.9, { A: false, B: false }, { state: 2 }).pick).toBeNull()
 })
 
 test('cost gate: independent of any take-profit (it always measures the 2 ATR stop)', () => {
@@ -90,7 +93,7 @@ test('cost gate: independent of any take-profit (it always measures the 2 ATR st
   expect(costMetrics(r).costInR).toBeLessThan(P.maxCostInR)
   // The gate has no TP input: a bot's take-profit can cap the stop at entry, but it cannot tighten or
   // loosen the gate — a tight TP therefore still enters (the realized R multiple shrinks instead).
-  expect(evaluateSymbol(r, 0.9, 0.4, { A: false }).pick).not.toBeNull()
+  expect(evaluateSymbol('A', r, 0.9, { A: false, B: false }, { state: 2 }).pick).not.toBeNull()
 })
 
 test('cost gate: a zero/negative price fails closed', () => {

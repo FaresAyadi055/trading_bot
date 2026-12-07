@@ -1,7 +1,8 @@
 # Lightweight Binance spot trading bot (live version)
 
-Trades a single **Donchian-40 / EMA200** breakout strategy ([`bot/BOT_SPEC.md`](bot/BOT_SPEC.md)) on 1-hour Binance
-spot candles with **real orders and a resting stop-loss on the exchange**. REST for candles/universe, plus a 1s
+Trades **Donchian-40 / EMA200** breakouts ([`bot/BOT_SPEC.md`](bot/BOT_SPEC.md)) and, in paper mode, **Bollinger
+rebound/expansion** setups ([`bot/BOT_SPEC_B.md`](bot/BOT_SPEC_B.md)) on 1-hour Binance spot candles with **real orders
+and a resting stop-loss on the exchange**. REST for candles/universe, plus a 1s
 websocket price feed while a position is open (stop / take-profit triggers), state / persistence / transaction logs in
 `bun:sqlite`, a native `Bun.serve` API (zero runtime dependencies) + a client-side rendered dashboard. Designed to run on a Raspberry Pi Zero 2W (about 35 MB RSS).
 
@@ -86,13 +87,21 @@ clicking the mode badge (`LIVE ⇄` / `TEST ⇄`, remembered per browser).
   resolved before retrying.
 
 ## Strategy and dynamic universe
-- **One strategy: Donchian-40 / EMA200, 1h long-only.** Entry on a 40-bar breakout above the prior 40 highs, close
+- **Per-bot strategy (A/B).** Each bot is created with one strategy and keeps it for life.
+- **A — Donchian-40 / EMA200, 1h long-only.** Entry on a 40-bar breakout above the prior 40 highs, close
   above EMA200 (`min_periods=400`), volume between 1.5× and 5× its 20-bar average, and no entry more than 2 ATR above
   the channel. **Classic 1h ATR trail:** initial and hard stops at 2 ATR (resting on the exchange), trailed at 2 ATR
   from the highest close. It keeps the stagnation exit at bar 24 if the trade never reached +1R and the time stop at
   48 bars.
   Every entry commits the bot's whole cash allocation (the allocation is the risk budget); the worst-case stop distance
   (stop + 5× stop slippage) defines the loss the position can take.
+- **B — Bollinger rebound/expansion, 1h long-only (test mode only).** Two entries on Bollinger(20, 2.0): a
+  lower-band washout reclaim (Mode R) and a fresh upper-band break after a squeeze/expansion (Mode E). Volume,
+  ATR percentile, ATR% and liquidity are hard filters; the score needs the regime minimum. B is **not disabled in
+  BEAR** — Mode R is the primary BEAR entry, but it demands a deeper washout, more volume and a stable BTC, while
+  Mode E requires EMA200 and top-30% relative strength. BEAR management uses tighter 1.0–1.5 ATR stops/trails and
+  shorter stagnation/time stops (6/18–24 bars). The New Bot dialog offers A/B; B is refused outside `MODE=test`.
+  See [`bot/BOT_SPEC_B.md`](bot/BOT_SPEC_B.md).
 - **No manual asset selection.** A dynamic universe filter (`src/universe.ts`) is rebuilt twice a day, at **00:00 and
   11:45 UTC**, using three layers: (1) eligibility from `exchangeInfo` plus Binance's public product metadata (TRADING,
   USDT quote, spot, no `Monitoring`- or `bStocks`-tagged, stable, leveraged or wrapped assets; `Seed` listings are
@@ -256,8 +265,8 @@ credentials are absent (`MODE=dual` needs them too). `MODE=test` never reads `BI
   position stays managed (the sell is retried automatically).
 
 ## Documentation
-`AGENT.md` architecture and remaining tasks · `schema.sql` locked DB schema (v9) · `openapi.yml` HTTP API ·
-`bot/BOT_SPEC.md` strategy and universe specification.
+`AGENT.md` architecture and remaining tasks · `schema.sql` locked DB schema (v16) · `openapi.yml` HTTP API ·
+`bot/BOT_SPEC.md` strategy A and universe specification · `bot/BOT_SPEC_B.md` strategy B (Bollinger) specification.
 
 ## Candle timeframe (1h)
 The whole bot runs on **1h candles**. The timeframe lives in one place, `src/time.ts` (`BAR_MS`, `BAR_INTERVAL`,

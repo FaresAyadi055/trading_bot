@@ -31,7 +31,7 @@ components:
     bearer: { type: http, scheme: bearer }
   schemas:
     Symbol: { type: string, pattern: '^[A-Z0-9]{2,20}USDT$', example: SOLUSDT, description: A Binance spot USDT pair in TRADING status }
-    Strategy: { type: string, enum: [A], description: A = Donchian-40 / EMA200 (the only strategy) }
+    Strategy: { type: string, enum: [A, B], description: 'A = Donchian-40 / EMA200; B = Bollinger rebound/expansion (test mode only)' }
     When: { type: string, enum: [now, after_exit], default: after_exit }
     Error:
       type: object
@@ -50,7 +50,8 @@ components:
       properties:
         symbol: { type: string }
         strategy: { $ref: '#/components/schemas/Strategy' }
-        strategyName: { type: string, enum: [Donchian] }
+        strategyName: { type: string, enum: [Donchian, Bollinger] }
+        mode: { type: string, enum: [R, E], description: 'strategy B only: R = lower-band washout reclaim, E = upper-band break/expansion' }
         entryFill: { type: number }
         qty: { type: number }
         notional: { type: number }
@@ -69,6 +70,8 @@ components:
       properties:
         id: { type: string }
         name: { type: string }
+        strategy: { $ref: '#/components/schemas/Strategy' }
+        strategyName: { type: string, enum: [Donchian, Bollinger] }
         assets: { type: array, items: { $ref: '#/components/schemas/Symbol' }, description: snapshot of the global selected universe plus any held/pending symbol }
         status: { type: string, enum: [active, inactive] }
         takeProfitPct: { type: number, nullable: true, description: 'optional auto-exit threshold as a percentage of entry capital (e.g. 20 = +20%); null/0 = disabled' }
@@ -159,7 +162,7 @@ components:
         bar_time: { type: integer, nullable: true }
         symbol: { type: string, nullable: true }
         action: { type: string, enum: [BUY, SELL, CAPITAL] }
-        strategy: { type: string, nullable: true, description: 'A (Donchian)' }
+        strategy: { type: string, nullable: true, description: 'A (Donchian) | B (Bollinger)' }
         price: { type: number, nullable: true }
         qty: { type: number, nullable: true }
         notional: { type: number, nullable: true }
@@ -360,6 +363,7 @@ paths:
               required: [capital]
               properties:
                 name: { type: string, maxLength: 60 }
+                strategy: { $ref: '#/components/schemas/Strategy' }
                 capital: { type: number, exclusiveMinimum: 0, description: 'USDT allocation; it is the risk budget and every entry commits the whole cash balance' }
                 active: { type: boolean, default: true }
                 takeProfitPct: { type: number, minimum: 0, maximum: 200, description: 'optional auto-exit when the position reaches this PnL (% of entry capital); 0 = disabled' }
