@@ -81,6 +81,13 @@ test('capital: drift (account lost USDT) is reported and blocks growth / activat
   expect(() => m.bots.activate(a.id, 500)).toThrow(/capital_shortfall/)
 })
 
+test('paper mode: a strategy B bot can be created while the execution path is enabled', async () => {
+  // Regression: `rt.live` is true in paper mode too (execution/capital enforcement), so it must not gate B.
+  const b = m.bots.createBot({ name: 'b', capital: 100, strategy: 'B' }, await m.cap.fetchFree())
+  expect(b.strategy).toBe('B')
+  expect(m.bots.botView(b).strategy).toBe('B')
+})
+
 test('live entry: pending entry is bought for real, fill is booked with order ref, cash and exchange agree', async () => {
   const bot = await create(1000)
   pendingEntry(bot.id)

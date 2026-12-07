@@ -120,7 +120,9 @@ export function syncUniverseToBots() {
 // ---------- lifecycle ----------
 /** `free` = real free USDT of the account (fresh). Required in live mode: the new bot's capital must fit into the unallocated capital. */
 export function createBot(input: CreateInput, free?: number): BotRow {
-  if (input.strategy === 'B' && (config.mode !== 'test' || rt.live)) {
+  // `rt.live` is also true in paper mode (it enables the execution/capital path, not real funds), so the
+  // paper-vs-live decision must use config.mode only.
+  if (input.strategy === 'B' && config.mode !== 'test') {
     throw new HttpError(400, 'strategy_b_unavailable: strategy B is only available in test (paper) mode')
   }
   if (rt.live) {
