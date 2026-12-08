@@ -5,7 +5,7 @@ import { newBotState, newDay } from './engine'
 import { barIndex } from './time'
 import type { BotState, Position } from './types'
 
-export const SCHEMA_VERSION = 15
+export const SCHEMA_VERSION = 16
 
 export function migrate(db: Database, from: number): void {
   if (from < 2) v1ToV2(db)
@@ -22,6 +22,7 @@ export function migrate(db: Database, from: number): void {
   if (from < 13) v12ToV13(db)
   if (from < 14) v13ToV14(db)
   if (from < 15) v14ToV15(db)
+  if (from < 16) v15ToV16(db)
   db.query("INSERT INTO meta(key,value) VALUES('schema_version',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value").run(String(SCHEMA_VERSION))
 }
 
@@ -243,4 +244,14 @@ function v13ToV14(db: Database) {
 function v14ToV15(db: Database) {
   const has = db.query("SELECT 1 FROM pragma_table_info('bots') WHERE name='no_trailing'").get()
   if (!has) db.exec('ALTER TABLE bots ADD COLUMN no_trailing INTEGER NOT NULL DEFAULT 0')
+}
+
+/**
+ * v16 (optional score tolerance): per-bot grace in percentage points below the regime minimum score. The
+ * engine subtracts `score_tolerance_pct / 100` from the effective minimum (never below 0), so a value of 5
+ * lets a 0.55 signal enter in NEUTRAL (0.60). Existing bots keep the strict gate (NULL = off).
+ */
+function v15ToV16(db: Database) {
+  const has = db.query("SELECT 1 FROM pragma_table_info('bots') WHERE name='score_tolerance_pct'").get()
+  if (!has) db.exec('ALTER TABLE bots ADD COLUMN score_tolerance_pct REAL')
 }

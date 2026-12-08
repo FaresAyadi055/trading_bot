@@ -233,7 +233,7 @@ function botCard(b){
   return `<div class="card" data-id="${b.id}">
     <div class="row" style="justify-content:space-between">
       <div class="row"><strong>${esc(b.name)}</strong><span class="mut">#${b.id}</span>
-        <span class="badge ${b.status==='active'?'on':'off'}">${b.status}</span><span class="badge">${b.mode}</span>${b.takeProfitPct?`<span class="badge wait" title="auto-exit at +${fmt(b.takeProfitPct,1)}% of entry capital">TP +${fmt(b.takeProfitPct,1)}%</span>`:''}${b.breakeven?'<span class="badge wait" title="stop floored at net breakeven after +0.5R (or 50% of the TP), then trails up">BE</span>':''}${b.noTrailing?'<span class="badge" title="trailing disabled: the stop stays at its initial level (the breakeven floor still applies when enabled)">no trail</span>':''}${b.noCooldown?'<span class="badge" title="post-exit cooldown disabled">no CD</span>':''}
+        <span class="badge ${b.status==='active'?'on':'off'}">${b.status}</span><span class="badge">${b.mode}</span>${b.takeProfitPct?`<span class="badge wait" title="auto-exit at +${fmt(b.takeProfitPct,1)}% of entry capital">TP +${fmt(b.takeProfitPct,1)}%</span>`:''}${b.breakeven?'<span class="badge wait" title="stop floored at net breakeven after +0.5R (or 50% of the TP), then trails up">BE</span>':''}${b.noTrailing?'<span class="badge" title="trailing disabled: the stop stays at its initial level (the breakeven floor still applies when enabled)">no trail</span>':''}${b.noCooldown?'<span class="badge" title="post-exit cooldown disabled">no CD</span>':''}${b.scoreTolerancePct?`<span class="badge wait" title="entries may score up to ${fmt(b.scoreTolerancePct,1)} percentage points below the regime minimum">tol ${fmt(b.scoreTolerancePct,1)}%</span>`:''}
         ${b.assets.slice(0,8).map(a=>`<span class="badge ${b.tracking.paused.includes(a)?'wait':''}" title="${b.tracking.paused.includes(a)?'not pulled while the bot is in a trade':''}">${a.replace('USDT','')}</span>`).join('')}${b.assets.length>8?`<span class="badge">+${b.assets.length-8}</span>`:''} ${pend}</div>
       <div class="row">
         ${b.status==='active'?`<button data-act="deactivate" data-id="${b.id}">Deactivate…</button>`:`<button class="pri" data-act="activate" data-id="${b.id}">Activate</button>`}
@@ -311,6 +311,21 @@ function wireTakeProfit(dlg, base, baseLabel){
   if(cap)cap.oninput=render;
   render();
 }
+// Same range + numeric-twin control as the take-profit slider; the value is percentage points of score.
+function wireScoreTolerance(dlg){
+  const tol=dlg.querySelector('#tol'), toln=dlg.querySelector('#toln'), val=dlg.querySelector('#tolval');
+  if(!tol||!toln)return;
+  const render=()=>{
+    const pct=+tol.value;
+    if(val)val.textContent=pct?`${pct}%`:'off';
+    if(document.activeElement!==toln)toln.value=String(pct);
+  };
+  tol.oninput=()=>{toln.value=tol.value;render()};
+  toln.oninput=()=>{const n=Number(toln.value);if(Number.isFinite(n)){tol.value=String(Math.min(50,Math.max(0,n)));render()}};
+  toln.onchange=()=>{let n=Number(toln.value);if(!Number.isFinite(n))n=0;n=Math.min(50,Math.max(0,n));toln.value=String(n);tol.value=String(n);render()};
+  toln.onkeydown=(e)=>{if(e.key==='Enter'){e.preventDefault();toln.blur()}};
+  render();
+}
 async function download(id){
   const r=await fetch('/api/bots/'+id+'/export',{credentials:'same-origin'});
   const url=URL.createObjectURL(await r.blob());const a=document.createElement('a');a.href=url;a.download='bot-'+id+'.json';a.click();URL.revokeObjectURL(url);
@@ -336,9 +351,15 @@ document.addEventListener('click',async(e)=>{
         <input id="tp" type="range" min="0" max="200" step="0.5" value="0" style="width:100%">
         <div class="row" style="gap:6px"><input id="tpn" type="number" min="0" max="200" step="0.5" inputmode="decimal" value="0" style="width:96px" aria-label="Take-profit percent"><span class="mut">%</span><span class="mut" style="font-size:12px">Type a value for precise control.</span></div>
         <div class="mut" style="font-size:12px">Auto-exits when the position reaches this PnL. 0 = disabled. Base: current capital.</div>
+      </div>
+      <div style="margin-top:14px;border-top:1px solid var(--line);padding-top:10px">
+        <label>Score tolerance — <span id="tolval">off</span></label>
+        <input id="tol" type="range" min="0" max="50" step="0.5" value="0" style="width:100%">
+        <div class="row" style="gap:6px"><input id="toln" type="number" min="0" max="50" step="0.5" inputmode="decimal" value="0" style="width:96px" aria-label="Score tolerance percent"><span class="mut">%</span><span class="mut" style="font-size:12px">Type a value for precise control.</span></div>
+        <div class="mut" style="font-size:12px">Allows an entry when the regime score is up to this many percentage points below the minimum (e.g. 5 turns NEUTRAL 0.60 into 0.55). 0 = strict gate.</div>
       </div>`,
-      ()=>api('POST','/bots',{name:dlg.querySelector('#n').value||undefined,capital:+dlg.querySelector('#c').value,takeProfitPct:+dlg.querySelector('#tp').value,breakeven:dlg.querySelector('#be').checked,noTrailing:dlg.querySelector('#nt').checked,noCooldown:dlg.querySelector('#nc').checked}),'Create',
-      ()=>wireTakeProfit(dlg, () => Math.max(0, +dlg.querySelector('#c').value||0)));
+      ()=>api('POST','/bots',{name:dlg.querySelector('#n').value||undefined,capital:+dlg.querySelector('#c').value,takeProfitPct:+dlg.querySelector('#tp').value,scoreTolerancePct:+dlg.querySelector('#tol').value,breakeven:dlg.querySelector('#be').checked,noTrailing:dlg.querySelector('#nt').checked,noCooldown:dlg.querySelector('#nc').checked}),'Create',
+      ()=>{wireTakeProfit(dlg, () => Math.max(0, +dlg.querySelector('#c').value||0));wireScoreTolerance(dlg)});
     else if(act==='activate'){await api('POST','/bots/'+id+'/activate');refresh()}
     else if(act==='deactivate')modal(`<h3 style="margin-top:0">Deactivate ${esc(b.name)}</h3><label>When</label><select id="w" style="width:100%"><option value="after_exit">After the current trade exits${b.position?'':' (flat → immediate)'}</option><option value="now">Now (closes any open position at market)</option></select>`,
       ()=>api('POST','/bots/'+id+'/deactivate',{when:dlg.querySelector('#w').value}),'Deactivate');
@@ -360,13 +381,19 @@ document.addEventListener('click',async(e)=>{
         <input id="tp" type="range" min="0" max="200" step="0.5" value="${Math.round((b.takeProfitPct||0)*2)/2}" style="width:100%">
         <div class="row" style="gap:6px"><input id="tpn" type="number" min="0" max="200" step="0.5" inputmode="decimal" value="${Math.round((b.takeProfitPct||0)*2)/2}" style="width:96px" aria-label="Take-profit percent"><span class="mut">%</span><span class="mut" style="font-size:12px">Type a value for precise control.</span></div>
         <div class="mut" style="font-size:12px">Auto-exits when the position reaches this PnL (applies to an open trade too). 0 = disabled. Base: <span id="tpbase">current cash</span>.</div>
+      </div>
+      <div style="margin-top:14px;border-top:1px solid var(--line);padding-top:10px">
+        <label>Score tolerance — <span id="tolval">off</span></label>
+        <input id="tol" type="range" min="0" max="50" step="0.5" value="${Math.round((b.scoreTolerancePct||0)*2)/2}" style="width:100%">
+        <div class="row" style="gap:6px"><input id="toln" type="number" min="0" max="50" step="0.5" inputmode="decimal" value="${Math.round((b.scoreTolerancePct||0)*2)/2}" style="width:96px" aria-label="Score tolerance percent"><span class="mut">%</span><span class="mut" style="font-size:12px">Type a value for precise control.</span></div>
+        <div class="mut" style="font-size:12px">Allows an entry when the regime score is up to this many percentage points below the minimum (e.g. 5 turns NEUTRAL 0.60 into 0.55). Applies to the next signal; 0 = strict gate.</div>
       </div>`,
-      ()=>{const body={name:dlg.querySelector('#n').value};const c=+dlg.querySelector('#c').value;if(c!==b.initialCapital)body.capital=c;body.breakeven=dlg.querySelector('#be').checked;body.noTrailing=dlg.querySelector('#nt').checked;body.noCooldown=dlg.querySelector('#nc').checked;body.takeProfitPct=+dlg.querySelector('#tp').value;return api('PATCH','/bots/'+id,body)},'Save',
-      ()=>wireTakeProfit(
+      ()=>{const body={name:dlg.querySelector('#n').value};const c=+dlg.querySelector('#c').value;if(c!==b.initialCapital)body.capital=c;body.breakeven=dlg.querySelector('#be').checked;body.noTrailing=dlg.querySelector('#nt').checked;body.noCooldown=dlg.querySelector('#nc').checked;body.takeProfitPct=+dlg.querySelector('#tp').value;body.scoreTolerancePct=+dlg.querySelector('#tol').value;return api('PATCH','/bots/'+id,body)},'Save',
+      ()=>{wireTakeProfit(
         dlg,
         () => b.position ? b.position.notional : Math.max(0, b.cash + (+dlg.querySelector('#c').value||0) - b.initialCapital),
         () => b.position ? 'entry capital' : 'current cash',
-      ));
+      );wireScoreTolerance(dlg)});
     else if(act==='delete')modal(`<h3 style="margin-top:0">Delete ${esc(b.name)}?</h3><p class="mut">All of its data (portfolio, logs, state) is removed permanently.</p><label>When</label><select id="w" style="width:100%"><option value="after_exit">After the current trade exits</option><option value="now">Now</option></select>`,
       ()=>api('DELETE','/bots/'+id+'?when='+dlg.querySelector('#w').value),'Delete');
     else if(act==='capital-refresh'){capital=await api('GET','/capital?fresh=1');render()}

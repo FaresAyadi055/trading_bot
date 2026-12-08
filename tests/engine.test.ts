@@ -96,6 +96,12 @@ test('validation: hand-written parsing, capital and universe config', () => {
   expect(() => m.v.parseCreate({ capital: 100, takeProfitPct: 201 })).toThrow()
   expect(m.v.parseUpdate({ takeProfitPct: null }).takeProfitPct).toBeNull()
   expect(m.v.parseUpdate({ takeProfitPct: 0 }).takeProfitPct).toBe(0)
+  expect(m.v.parseCreate({ capital: 100, scoreTolerancePct: 5 }).scoreTolerancePct).toBe(5)
+  expect(m.v.parseCreate({ capital: 100, scoreTolerancePct: 0 }).scoreTolerancePct).toBe(0)
+  expect(() => m.v.parseCreate({ capital: 100, scoreTolerancePct: 51 })).toThrow() // slider cap 50
+  expect(() => m.v.parseCreate({ capital: 100, scoreTolerancePct: -1 })).toThrow()
+  expect(m.v.parseUpdate({ scoreTolerancePct: null }).scoreTolerancePct).toBeNull()
+  expect(m.v.parseUpdate({ scoreTolerancePct: 0 }).scoreTolerancePct).toBe(0)
   const e = (() => { try { m.v.parseCreate({ capital: -1 }) } catch (x) { return x } })() as any
   expect(e.status).toBe(400)
   expect(e.issues.length).toBeGreaterThanOrEqual(1)

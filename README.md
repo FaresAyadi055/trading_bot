@@ -124,6 +124,13 @@ measures the standard 2 ATR stop), so a tight TP is allowed; it simply makes the
 realized risk. Only a TP smaller than the stop-slippage stress itself is rejected (the stop would sit at or above the
 fill).
 
+**Score tolerance** (optional): a per-bot grace in **percentage points** below the regime minimum score. The score is
+a 0..1 value, so a tolerance of 5 lowers NEUTRAL 0.60 to 0.55 (and BEAR 0.80 to 0.75). It lets a near-miss breakout
+enter without changing any other filter: the signal, volume ceiling, 2 ATR extension gate and cost gate still apply.
+The dashboard uses the same slider + numeric control as the take-profit, capped at 50 points; 0 keeps the strict gate.
+A tolerated entry is marked as such in the entry signal and event log. Existing bots keep the strict gate after the
+schema v16 migration.
+
 **Stop-to-breakeven** (optional): when enabled, the bot floors both the close-based trail and the
 resting exchange stop at **net breakeven + 0.15 ATR** (net breakeven is the exit price that returns the entry cost basis
 after the exit fee and slippage). Without a take-profit the arm is **+0.5R** of unrealized profit, unchanged. With a

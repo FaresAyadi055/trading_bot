@@ -5,7 +5,7 @@ import { config } from './config'
 import { closePosition, newBotState, newDay, takeProfitPrice } from './engine'
 import * as M from './messages'
 import { STATE_NAME, STRATEGY_NAME, P } from './params'
-import { effectiveMinScore } from './strategy'
+import { effectiveMinScore, scoreFloor } from './strategy'
 import { rt } from './runtime'
 import { assertAllocatable, assertBacked, recentFree } from './capital'
 import { selectedUniverse } from './universe_store'
@@ -37,6 +37,7 @@ const parseBot = (r: any): BotRow => ({
   ...r,
   assets: JSON.parse(r.assets),
   tp_pct: r.tp_pct == null || !(Number(r.tp_pct) > 0) ? null : Number(r.tp_pct),
+  score_tolerance_pct: r.score_tolerance_pct == null || !(Number(r.score_tolerance_pct) > 0) ? null : Number(r.score_tolerance_pct),
   breakeven: !!r.breakeven,
   no_trailing: !!r.no_trailing,
   no_cooldown: !!r.no_cooldown,
@@ -50,8 +51,8 @@ export const listBots = (): BotRow[] => db.query('SELECT * FROM bots ORDER BY cr
 
 export function saveBot(b: BotRow) {
   b.updated_at = Date.now()
-  db.query('UPDATE bots SET name=?, assets=?, initial_capital=?, cash=?, tp_pct=?, breakeven=?, no_trailing=?, no_cooldown=?, status=?, pending_action=?, updated_at=? WHERE id=?')
-    .run(b.name, JSON.stringify(b.assets), b.initial_capital, b.cash, b.tp_pct ?? null, b.breakeven ? 1 : 0, b.no_trailing ? 1 : 0, b.no_cooldown ? 1 : 0, b.status, b.pending_action.length ? JSON.stringify(b.pending_action) : null, b.updated_at, b.id)
+  db.query('UPDATE bots SET name=?, assets=?, initial_capital=?, cash=?, tp_pct=?, score_tolerance_pct=?, breakeven=?, no_trailing=?, no_cooldown=?, status=?, pending_action=?, updated_at=? WHERE id=?')
+    .run(b.name, JSON.stringify(b.assets), b.initial_capital, b.cash, b.tp_pct ?? null, b.score_tolerance_pct ?? null, b.breakeven ? 1 : 0, b.no_trailing ? 1 : 0, b.no_cooldown ? 1 : 0, b.status, b.pending_action.length ? JSON.stringify(b.pending_action) : null, b.updated_at, b.id)
 }
 export interface Loaded { st: BotState; last: number | null }
 export function loadState(botId: string): Loaded {
@@ -128,6 +129,7 @@ export function createBot(input: CreateInput, free?: number): BotRow {
   const bot: BotRow = {
     id: randomBytes(4).toString('hex'), name: input.name ?? '', assets, initial_capital: input.capital, cash: input.capital,
     tp_pct: input.takeProfitPct && input.takeProfitPct > 0 ? input.takeProfitPct : null,
+    score_tolerance_pct: input.scoreTolerancePct && input.scoreTolerancePct > 0 ? input.scoreTolerancePct : null,
     breakeven: input.breakeven === true,
     no_trailing: input.noTrailing === true,
     no_cooldown: input.noCooldown === true,
@@ -136,12 +138,12 @@ export function createBot(input: CreateInput, free?: number): BotRow {
   if (!bot.name) bot.name = `bot-${bot.id}`
   const live = lastClosedBar(now) // live from the next closed bar, no historical backfill
   tx(() => {
-    db.query('INSERT INTO bots(id,name,assets,initial_capital,cash,tp_pct,breakeven,no_trailing,no_cooldown,status,pending_action,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,NULL,?,?)')
-      .run(bot.id, bot.name, JSON.stringify(bot.assets), bot.initial_capital, bot.cash, bot.tp_pct ?? null, bot.breakeven ? 1 : 0, bot.no_trailing ? 1 : 0, bot.no_cooldown ? 1 : 0, bot.status, now, now)
+    db.query('INSERT INTO bots(id,name,assets,initial_capital,cash,tp_pct,score_tolerance_pct,breakeven,no_trailing,no_cooldown,status,pending_action,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,NULL,?,?)')
+      .run(bot.id, bot.name, JSON.stringify(bot.assets), bot.initial_capital, bot.cash, bot.tp_pct ?? null, bot.score_tolerance_pct ?? null, bot.breakeven ? 1 : 0, bot.no_trailing ? 1 : 0, bot.no_cooldown ? 1 : 0, bot.status, now, now)
     saveState(bot.id, newBotState(bot.cash, barIndex(live)), live)
     const fx = newFx()
     fx.events.push({ ts: now, kind: 'created', symbol: null, detail: `universe ${bot.assets.length} asset(s) capital ${bot.cash}` })
-    if (bot.status === 'active') fx.notes.push({ kind: 'lifecycle', text: M.msgLifecycle('🤖', 'BOT STARTED', bot, `Dynamic universe: ${bot.assets.length} asset(s)\nCapital ${M.fmt(bot.cash)} USDT · strategy Donchian (A)\nWhole cash per entry (the capital allocation is the risk budget)${bot.tp_pct ? `\nTake-profit: +${M.fmt(bot.tp_pct, 1)}% of entry capital` : ''}${bot.breakeven ? `\nStop-to-breakeven: on (+${M.fmt(P.A.breakeven.atR, 1)}R -> net breakeven + ${M.fmt(P.A.breakeven.bufferAtr, 2)} ATR)` : ''}${bot.no_trailing ? '\nTrailing: disabled (stop stays at the initial level; the breakeven floor still applies when on)' : ''}${bot.no_cooldown ? '\nCooldown: disabled' : ''}`) })
+    if (bot.status === 'active') fx.notes.push({ kind: 'lifecycle', text: M.msgLifecycle('🤖', 'BOT STARTED', bot, `Dynamic universe: ${bot.assets.length} asset(s)\nCapital ${M.fmt(bot.cash)} USDT · strategy Donchian (A)\nWhole cash per entry (the capital allocation is the risk budget)${bot.tp_pct ? `\nTake-profit: +${M.fmt(bot.tp_pct, 1)}% of entry capital` : ''}${bot.score_tolerance_pct ? `\nScore tolerance: ${M.fmt(bot.score_tolerance_pct, 1)} points below the regime minimum` : ''}${bot.breakeven ? `\nStop-to-breakeven: on (+${M.fmt(P.A.breakeven.atR, 1)}R -> net breakeven + ${M.fmt(P.A.breakeven.bufferAtr, 2)} ATR)` : ''}${bot.no_trailing ? '\nTrailing: disabled (stop stays at the initial level; the breakeven floor still applies when on)' : ''}${bot.no_cooldown ? '\nCooldown: disabled' : ''}`) })
     writeFx(bot.id, fx)
   })
   return bot
@@ -276,6 +278,9 @@ export function updateBot(id: string, u: UpdateInput, free?: number) {
     if (u.takeProfitPct !== undefined) {
       bot.tp_pct = u.takeProfitPct != null && u.takeProfitPct > 0 ? u.takeProfitPct : null
     }
+    if (u.scoreTolerancePct !== undefined) {
+      bot.score_tolerance_pct = u.scoreTolerancePct != null && u.scoreTolerancePct > 0 ? u.scoreTolerancePct : null
+    }
     if (u.breakeven !== undefined) bot.breakeven = u.breakeven
     if (u.noTrailing !== undefined) bot.no_trailing = u.noTrailing
     if (u.noCooldown !== undefined) bot.no_cooldown = u.noCooldown
@@ -348,6 +353,7 @@ export function botView(b: BotRow) {
   return {
     id: b.id, name: b.name, mode: 'universe', assets: b.assets, status: b.status,
     takeProfitPct: b.tp_pct, takeProfitPrice: tpPx,
+    scoreTolerancePct: b.score_tolerance_pct,
     breakeven: b.breakeven, breakevenArmed: beArmed, noTrailing: b.no_trailing, noCooldown: b.no_cooldown,
     initialCapital: b.initial_capital, cash: b.cash, equity, lastPrice: px, realizedPnl: realized.p, closedTrades: realized.n,
     lastTrade: lastTrade ? { ts: lastTrade.ts, symbol: lastTrade.symbol, pnl: lastTrade.pnl, pnlPct: lastTrade.pnl_pct, r: lastTrade.r_multiple, exitReason: lastTrade.exit_reason } : null,
@@ -356,7 +362,7 @@ export function botView(b: BotRow) {
     pendingActions: b.pending_action, createdAt: b.created_at, updatedAt: b.updated_at, lastProcessedBar: last,
     tracking: { pulled, paused: b.status === 'active' ? b.assets.filter((s) => !pulled.includes(s)) : [] },
     account: {
-      regime: STATE_NAME[st.regime.state], minScore: effectiveMinScore(st.regime.state, b.assets.length),
+      regime: STATE_NAME[st.regime.state], minScore: scoreFloor(effectiveMinScore(st.regime.state, b.assets.length), b.score_tolerance_pct),
       cooldownLeft: b.no_cooldown ? 0 : st.cooldown, paused: st.pauseUntil != null, pauseUntilBar: st.pauseUntil, consecutiveLosses: st.consecutiveLosses,
       peak: st.peak, drawdownPct: st.peak > 0 ? Math.max(0, 1 - basis / st.peak) : 0,
       weekR: st.closedR.filter((x) => x.bar > bar - P.lossWindowBars).reduce((a, x) => a + x.r, 0),

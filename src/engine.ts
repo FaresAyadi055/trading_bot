@@ -5,7 +5,7 @@ import { BARS_PER_DAY, barIndex } from './time'
 import type { Row } from './features'
 import * as M from './messages'
 import { BEAR, P, slipFor, type Strat } from './params'
-import { crossSection, effectiveMinScore, evaluateSymbol, rankCmp, regimeName, regimeUpdate, type Blocked, type BlockReason, type Pick } from './strategy'
+import { crossSection, effectiveMinScore, evaluateSymbol, rankCmp, regimeName, regimeUpdate, scoreFloor, type Blocked, type BlockReason, type Pick } from './strategy'
 import type { BotRow, BotState, DayLog, Fx, Position } from './types'
 
 const DAY_LINES_MAX = 40
@@ -380,7 +380,7 @@ function scan(bot: BotRow, st: BotState, rows: Map<string, Row>, live: Row[], i:
   const rs = crossSection(new Map(live.map((r) => [r.symbol, r.relReturn])))
   const picks: Pick[] = []
   for (const r of live) {
-    const e = evaluateSymbol(r, rs.get(r.symbol) ?? 0.5, minScore, degraded)
+    const e = evaluateSymbol(r, rs.get(r.symbol) ?? 0.5, minScore, degraded, bot.score_tolerance_pct)
     blocked.push(...e.blocked)
     if (e.pick) picks.push(e.pick)
   }
@@ -390,8 +390,11 @@ function scan(bot: BotRow, st: BotState, rows: Map<string, Row>, live: Row[], i:
   if (best) {
     st.pending = { kind: 'entry', symbol: best.symbol, strategy: best.strategy, queuedBar: i, score: best.score, atr: best.atr, stopAtr: best.stopAtr, slip: best.slip }
     inc(st.counters, 'queuedA')
-    fx.events.push({ ts: o.now, kind: 'entry_queued', symbol: best.symbol, detail: `${M.strat(best.strategy)} score ${best.score.toFixed(3)}` })
-    const rank = picks.length > 1 ? `Best of ${picks.length} candidates` : 'Only candidate'
+    const tolerance = best.tolerated
+      ? ` (tolerated: min ${best.minScore.toFixed(2)} - ${M.fmt(bot.score_tolerance_pct ?? 0, 1)}% = ${scoreFloor(best.minScore, bot.score_tolerance_pct).toFixed(3)})`
+      : ''
+    fx.events.push({ ts: o.now, kind: 'entry_queued', symbol: best.symbol, detail: `${M.strat(best.strategy)} score ${best.score.toFixed(3)}${tolerance}` })
+    const rank = `${picks.length > 1 ? `Best of ${picks.length} candidates` : 'Only candidate'}${tolerance}`
     note(fx, o, false, 'entry_queued', M.msgEntryQueued(bot, best.symbol, best.strategy, best.score, regimeName(st.regime.state), rank, t), best.strategy)
     dayLine(st, `${hhmm(t)} ENTRY signal ${best.symbol} ${M.strat(best.strategy)} score ${best.score.toFixed(2)}`)
   }

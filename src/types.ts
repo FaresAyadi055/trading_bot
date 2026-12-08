@@ -73,6 +73,8 @@ export interface BotRow {
   cash: number
   /** Optional take-profit threshold as a percentage of the entry capital (e.g. 20 = +20%); null/0 = off. */
   tp_pct: number | null
+  /** Optional score grace in percentage points below the regime minimum (0..50); null/0 = strict gate. */
+  score_tolerance_pct: number | null
   /** Optional: once maxUnrealizedR reaches P.A.breakeven.atR, floor both stops at net breakeven + the ATR buffer. */
   breakeven: boolean
   /** 1 = keep the stop at its initial level instead of trailing it; the breakeven floor still applies. */

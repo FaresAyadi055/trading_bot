@@ -37,7 +37,17 @@ function takeProfitPct(v: unknown, issues: Issue[], path = 'takeProfitPct'): num
   return v
 }
 
-export interface CreateInput { name?: string; capital: number; active?: boolean; takeProfitPct?: number; breakeven?: boolean; noTrailing?: boolean; noCooldown?: boolean }
+/** Score tolerance: percentage points a signal may score below the regime minimum, 0..50 (0 = disabled). */
+const SCORE_TOLERANCE_MAX_PCT = 50
+function scoreTolerancePct(v: unknown, issues: Issue[], path = 'scoreTolerancePct'): number | undefined {
+  if (typeof v !== 'number' || !Number.isFinite(v) || v < 0 || v > SCORE_TOLERANCE_MAX_PCT) {
+    issues.push({ path, message: `must be a number between 0 and ${SCORE_TOLERANCE_MAX_PCT} (percentage points below the regime minimum; 0 disables it)` })
+    return
+  }
+  return v
+}
+
+export interface CreateInput { name?: string; capital: number; active?: boolean; takeProfitPct?: number; scoreTolerancePct?: number; breakeven?: boolean; noTrailing?: boolean; noCooldown?: boolean }
 export function parseCreate(b: unknown): CreateInput {
   const issues: Issue[] = []
   if (!isObj(b)) return invalid([{ path: '', message: 'body must be a JSON object' }])
@@ -49,11 +59,12 @@ export function parseCreate(b: unknown): CreateInput {
   if (b.noTrailing !== undefined) { if (typeof b.noTrailing !== 'boolean') issues.push({ path: 'noTrailing', message: 'must be a boolean' }); else out.noTrailing = b.noTrailing }
   if (b.noCooldown !== undefined) { if (typeof b.noCooldown !== 'boolean') issues.push({ path: 'noCooldown', message: 'must be a boolean' }); else out.noCooldown = b.noCooldown }
   if (b.takeProfitPct !== undefined) out.takeProfitPct = takeProfitPct(b.takeProfitPct, issues)
+  if (b.scoreTolerancePct !== undefined) out.scoreTolerancePct = scoreTolerancePct(b.scoreTolerancePct, issues)
   if (issues.length) invalid(issues)
   return out as CreateInput
 }
 
-export interface UpdateInput { name?: string; capital?: number; takeProfitPct?: number | null; breakeven?: boolean; noTrailing?: boolean; noCooldown?: boolean }
+export interface UpdateInput { name?: string; capital?: number; takeProfitPct?: number | null; scoreTolerancePct?: number | null; breakeven?: boolean; noTrailing?: boolean; noCooldown?: boolean }
 export function parseUpdate(b: unknown): UpdateInput {
   const issues: Issue[] = []
   if (!isObj(b)) return invalid([{ path: '', message: 'body must be a JSON object' }])
@@ -66,6 +77,10 @@ export function parseUpdate(b: unknown): UpdateInput {
   if (b.takeProfitPct !== undefined) {
     if (b.takeProfitPct === null) out.takeProfitPct = null
     else out.takeProfitPct = takeProfitPct(b.takeProfitPct, issues)
+  }
+  if (b.scoreTolerancePct !== undefined) {
+    if (b.scoreTolerancePct === null) out.scoreTolerancePct = null
+    else out.scoreTolerancePct = scoreTolerancePct(b.scoreTolerancePct, issues)
   }
   if (issues.length) invalid(issues)
   return out

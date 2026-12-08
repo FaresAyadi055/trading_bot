@@ -5,6 +5,16 @@ import type { RegimeRec } from './types'
 
 export const clip01 = (x: number) => (Number.isFinite(x) ? Math.max(0, Math.min(1, x)) : 0)
 
+/**
+ * Effective minimum score after the bot's marginal tolerance. `tolerancePct` is expressed in percentage
+ * points (a slice of the 0..1 score), so 5 lowers NEUTRAL 0.60 to 0.55 and BEAR 0.80 to 0.75. The floor
+ * never drops below 0.
+ */
+export function scoreFloor(minScore: number, tolerancePct: number | null | undefined): number {
+  const t = Number(tolerancePct)
+  return Number.isFinite(t) && t > 0 ? Math.max(0, minScore - t / 100) : minScore
+}
+
 /** rsPct = (count(rel_j <= rel_i) - 1) / (N - 1); 0.5 when N == 1. Non-finite returns are ignored. */
 export function crossSection(rel: Map<string, number>): Map<string, number> {
   const vals = [...rel.entries()].filter(([, v]) => Number.isFinite(v))
@@ -46,6 +56,8 @@ export interface Blocked { symbol: string; strategy: Strat; reason: BlockReason;
 export interface Pick {
   symbol: string; strategy: Strat; score: number; stopAtr: number; costInR: number; targetCostMultiple: number
   atr: number; volumeUsdMedian: number; slip: number
+  /** Regime minimum the pick was measured against, and whether it only passed thanks to the tolerance. */
+  minScore: number; tolerated: boolean
 }
 
 const f2 = (x: number) => (Number.isFinite(x) ? x.toFixed(2) : 'n/a')
@@ -80,7 +92,7 @@ export function costMetrics(row: { symbol: string; close: number; atr14: number;
 }
 
 /** Best eligible strategy for one symbol (or none) plus every signal that a filter rejected. */
-export function evaluateSymbol(row: Row, rsPct: number, minScore: number, degraded: Record<Strat, boolean>): { pick: Pick | null; blocked: Blocked[] } {
+export function evaluateSymbol(row: Row, rsPct: number, minScore: number, degraded: Record<Strat, boolean>, tolerancePct: number | null = null): { pick: Pick | null; blocked: Blocked[] } {
   const blocked: Blocked[] = []
   if (!row.signalA) return { pick: null, blocked }
   const score = scoreStrategy('A', row, rsPct)
@@ -88,8 +100,12 @@ export function evaluateSymbol(row: Row, rsPct: number, minScore: number, degrad
     blocked.push({ symbol: row.symbol, strategy: 'A', reason: 'strategy_degraded', detail: 'Donchian is frozen after a losing streak' })
     return { pick: null, blocked }
   }
-  if (!(score >= minScore)) {
-    blocked.push({ symbol: row.symbol, strategy: 'A', reason: 'score_below_min', detail: `score ${f2(score)} < min ${f2(minScore)}` })
+  const floor = scoreFloor(minScore, tolerancePct)
+  if (!(score >= floor)) {
+    const detail = floor < minScore
+      ? `score ${f2(score)} < min ${f2(minScore)} - tolerance ${f2(Number(tolerancePct))}% = ${f2(floor)}`
+      : `score ${f2(score)} < min ${f2(minScore)}`
+    blocked.push({ symbol: row.symbol, strategy: 'A', reason: 'score_below_min', detail })
     return { pick: null, blocked }
   }
   const stopAtr = P.A.stopAtr
@@ -100,7 +116,14 @@ export function evaluateSymbol(row: Row, rsPct: number, minScore: number, degrad
   }
   // `targetCostMultiple` (1R / round-trip cost) is derived from `costInR`; the cost gate above is the
   // single source of truth. A separate edge gate used to duplicate it with a weaker threshold.
-  return { pick: { symbol: row.symbol, strategy: 'A', score, stopAtr, costInR, targetCostMultiple, atr: row.atr14, volumeUsdMedian: Number.isFinite(row.volumeUsdMedian) ? row.volumeUsdMedian : 0, slip }, blocked }
+  return {
+    pick: {
+      symbol: row.symbol, strategy: 'A', score, stopAtr, costInR, targetCostMultiple, atr: row.atr14,
+      volumeUsdMedian: Number.isFinite(row.volumeUsdMedian) ? row.volumeUsdMedian : 0, slip,
+      minScore, tolerated: score < minScore,
+    },
+    blocked,
+  }
 }
 
 /** Slot ranking: sort by (-score, -volumeUsdMedian, symbol). */

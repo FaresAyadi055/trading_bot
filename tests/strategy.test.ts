@@ -1,5 +1,5 @@
 import { test, expect } from 'bun:test'
-import { costMetrics, effectiveMinScore, evaluateSymbol } from '../src/strategy'
+import { costMetrics, effectiveMinScore, evaluateSymbol, scoreFloor } from '../src/strategy'
 import { P, slipFor } from '../src/params'
 import type { Row } from '../src/features'
 
@@ -104,4 +104,38 @@ test('minimum score: the regime table applies', () => {
   expect(effectiveMinScore(BEAR, 5)).toBeCloseTo(0.8, 10)
   expect(effectiveMinScore(NEUTRAL, 5)).toBeCloseTo(0.6, 10)
   expect(effectiveMinScore(BULL, 5)).toBeCloseTo(0.45, 10)
+})
+
+test('score tolerance: percentage points below the regime minimum, clamped at 0', () => {
+  expect(scoreFloor(0.6, null)).toBe(0.6)
+  expect(scoreFloor(0.6, undefined)).toBe(0.6)
+  expect(scoreFloor(0.6, 0)).toBe(0.6)
+  expect(scoreFloor(0.6, 5)).toBeCloseTo(0.55, 10)
+  expect(scoreFloor(0.8, 10)).toBeCloseTo(0.7, 10)
+  expect(scoreFloor(0.45, 50)).toBe(0) // never below 0
+})
+
+test('score tolerance: a near-miss enters only inside the tolerance, and is flagged', () => {
+  // Default row scores 0.525: breakout term 0 (5 ATR over the channel), volume 0.5, ER 0.8, rel 0.9.
+  const near = row()
+  const strict = evaluateSymbol(near, 0.9, 0.6, { A: false })
+  expect(strict.pick).toBeNull()
+  expect(strict.blocked.map((b) => b.reason)).toContain('score_below_min')
+  expect(strict.blocked[0]!.detail).toContain('min 0.60')
+
+  // 0.525 is 7.5 points below NEUTRAL 0.60: a 10-point tolerance enters, a 5-point one does not.
+  const tolerated = evaluateSymbol(near, 0.9, 0.6, { A: false }, 10).pick
+  expect(tolerated).not.toBeNull()
+  expect(tolerated!.tolerated).toBe(true)
+  expect(tolerated!.minScore).toBe(0.6)
+  expect(tolerated!.score).toBeCloseTo(0.525, 10)
+
+  const tooStrict = evaluateSymbol(near, 0.9, 0.6, { A: false }, 5)
+  expect(tooStrict.pick).toBeNull()
+  expect(tooStrict.blocked[0]!.detail).toContain('tolerance 5.00%')
+
+  // A score that clears the base minimum is never marked as tolerated.
+  const strong = evaluateSymbol(row({ volRatio: 3, persistenceEr: 1 }), 1, 0.6, { A: false }, 10).pick
+  expect(strong).not.toBeNull()
+  expect(strong!.tolerated).toBe(false)
 })
