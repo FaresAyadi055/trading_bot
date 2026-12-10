@@ -580,3 +580,25 @@ test('blocked trades: cooldown and the score filter are reported once, with stra
   expect(st.pending?.strategy).toBe('A')
   expect(fx.notes.find((n: any) => n.kind === 'entry_queued')!.text).toContain('Donchian (A)')
 })
+
+test('test mode: a below-minimum A signal is allowed and its entry message shows the score', async () => {
+  const row = {
+    symbol: 'XUSDT', t: END, open: 100, high: 105, low: 99, close: 104, volume: 500, ema200: 90, atr14: 2,
+    donchian40: 102, donchianLow40: 98, volRatio: 1.25, persistenceEr: 0.1, relReturn: 0.1, atrPctPctl: 0.5,
+    volumeUsdMedian: 1e9, dataOk: true, signalA: true,
+  }
+  const bot: any = { id: 'low', name: 'low', strategy: 'A', assets: ['XUSDT'], initial_capital: 1000, cash: 1000, status: 'active', pending_action: [] }
+  // Paper/test mode: the regime minimum is reported but does not stop the entry.
+  let st = m.engine.newBotState(1000), fx = m.types.newFx()
+  m.engine.stepBot(bot, st, new Map([['XUSDT', row]]), END, fx, { now: Date.now(), fresh: true, allowLowScore: true })
+  expect(st.pending?.strategy).toBe('A')
+  expect(st.pending!.score).toBeLessThan(m.strat.effectiveMinScore(1, 1))
+  const queued = fx.notes.find((n: any) => n.kind === 'entry_queued')
+  expect(queued.text).toContain('score')
+  expect(queued.text).toContain('not enforced in test mode')
+  // Live/backtest default: the same weak signal is still blocked.
+  st = m.engine.newBotState(1000); fx = m.types.newFx()
+  m.engine.stepBot(bot, st, new Map([['XUSDT', row]]), END, fx, { now: Date.now(), fresh: true })
+  expect(st.pending).toBeNull()
+  expect(fx.notes[0].text).toContain('score below regime minimum')
+})

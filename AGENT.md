@@ -102,7 +102,9 @@ everything it owns. `notifications` is a transient outbox.
 - **One slot per bot**: when flat the bot scans its whole tracked set each bar and the best score wins; while a
   position or pending order exists nothing else is evaluated.
 - **Score threshold**: each regime has its own minimum (BULL 0.45 / NEUTRAL 0.60 / BEAR 0.80). There is no runtime
-  override: the regime table is the only source.
+  override: the regime table is the only source. Exception: in paper mode (`MODE=test`, including the test engine of
+  `MODE=dual`) A's minimum is **informational only** — the entry is still queued and the ENTRY SIGNAL message shows
+  the score and says the minimum was not enforced. B keeps its minimum in every mode.
 - **Regime** uses the symbols the bot can see on the bar. It needs ≥ 4 `dataOk` symbols and `BTCUSDT` among them, else
   the state is kept (initially NEUTRAL). While in a trade only the held asset is visible → regime frozen.
 - **Bar completeness**: a bar is evaluated when all tracked symbols have it, or `BAR_GRACE_MS` (10 min) after it closed.

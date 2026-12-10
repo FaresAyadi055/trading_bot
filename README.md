@@ -95,6 +95,9 @@ clicking the mode badge (`LIVE ⇄` / `TEST ⇄`, remembered per browser).
   48 bars.
   Every entry commits the bot's whole cash allocation (the allocation is the risk budget); the worst-case stop distance
   (stop + 5× stop slippage) defines the loss the position can take.
+  In paper mode (`MODE=test`, including the test engine of `MODE=dual`) A's regime **minimum score is not enforced**:
+  every Donchian signal is allowed, and the ENTRY SIGNAL message shows the asset's score (and notes that the minimum
+  was not applied). This is a test-only override; live mode keeps BULL 0.45 / NEUTRAL 0.60 / BEAR 0.80.
 - **B — Bollinger rebound/expansion, 1h long-only (test mode only).** Two entries on Bollinger(20, 2.0): a
   lower-band washout reclaim (Mode R) and a fresh upper-band break after a squeeze/expansion (Mode E). Volume,
   ATR percentile, ATR% and liquidity are hard filters; the score needs the regime minimum. B is **not disabled in

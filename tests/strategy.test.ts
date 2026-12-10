@@ -108,3 +108,15 @@ test('minimum score: the regime table applies', () => {
   expect(effectiveMinScore(NEUTRAL, 5)).toBeCloseTo(0.6, 10)
   expect(effectiveMinScore(BULL, 5)).toBeCloseTo(0.45, 10)
 })
+
+test('minimum score: paper/test mode allows a below-minimum A signal and reports its score', () => {
+  const weak = row({ atr14: 2, close: 104, high: 105, donchian40: 102, persistenceEr: 0.1, volRatio: 1.25 })
+  const enforced = evaluateSymbol('A', weak, 0.1, { A: false, B: false }, { state: 1 })
+  expect(enforced.pick).toBeNull()
+  expect(enforced.blocked[0]!.reason).toBe('score_below_min')
+  const allowed = evaluateSymbol('A', weak, 0.1, { A: false, B: false }, { state: 1, enforceMinScore: false })
+  expect(allowed.blocked).toEqual([])
+  expect(allowed.pick).not.toBeNull()
+  expect(allowed.pick!.score).toBeLessThan(allowed.pick!.minScore!)
+  expect(allowed.pick!.minScore).toBeCloseTo(effectiveMinScore(1, 1), 10)
+})

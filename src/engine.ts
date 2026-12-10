@@ -25,6 +25,8 @@ const hhmm = (t: number) => new Date(t).toISOString().slice(11, 16)
 /** `live`: the engine only DECIDES (pending orders / exitNow); src/live.ts places the real order and books the actual fill. */
 export interface StepOpts {
   now: number; fresh: boolean; live?: boolean
+  /** Paper/test mode: A's regime minimum score is shown in the signal but does not block the entry. */
+  allowLowScore?: boolean
 }
 /** An executed order as reported by the exchange layer. */
 export interface RealFill { qty: number; usdt: number; feeUsdt: number; orderRef: string }
@@ -405,7 +407,7 @@ function scan(bot: BotRow, st: BotState, rows: Map<string, Row>, live: Row[], i:
   const btcOk = !!(anchor && anchor.dataOk && (anchor.rsi14 > P.B.btcRsiFloor || anchor.close > anchor.ema50))
   const picks: Pick[] = []
   for (const r of live) {
-    const e = evaluateSymbol(strat, r, rs.get(r.symbol) ?? 0.5, degraded, { state: st.regime.state, universeSize: live.length, btcOk })
+    const e = evaluateSymbol(strat, r, rs.get(r.symbol) ?? 0.5, degraded, { state: st.regime.state, universeSize: live.length, btcOk, enforceMinScore: !o.allowLowScore })
     blocked.push(...e.blocked)
     if (e.pick) picks.push(e.pick)
   }
@@ -417,7 +419,7 @@ function scan(bot: BotRow, st: BotState, rows: Map<string, Row>, live: Row[], i:
     inc(st.counters, `queued${strat}`)
     fx.events.push({ ts: o.now, kind: 'entry_queued', symbol: best.symbol, detail: `${M.strat(best.strategy)} score ${best.score.toFixed(3)}` })
     const rank = picks.length > 1 ? `Best of ${picks.length} candidates` : 'Only candidate'
-    note(fx, o, false, 'entry_queued', M.msgEntryQueued(bot, best.symbol, best.strategy, best.score, regimeName(st.regime.state), rank, t), best.strategy)
+    note(fx, o, false, 'entry_queued', M.msgEntryQueued(bot, best.symbol, best.strategy, best.score, regimeName(st.regime.state), rank, t, best.minScore), best.strategy)
     dayLine(st, `${hhmm(t)} ENTRY signal ${best.symbol} ${M.strat(best.strategy)} score ${best.score.toFixed(2)}`)
   }
   report(bot, st, blocked, i, t, fx, o)

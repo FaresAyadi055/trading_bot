@@ -83,6 +83,8 @@ export interface Pick {
   atr: number; volumeUsdMedian: number; slip: number
   /** Strategy B only: which entry mode was chosen. */
   mode?: BMode
+  /** Strategy A: the regime minimum the score was measured against (reported even when not enforced). */
+  minScore?: number
 }
 
 const f2 = (x: number) => (Number.isFinite(x) ? x.toFixed(2) : 'n/a')
@@ -153,6 +155,8 @@ export interface EvalOpts {
   universeSize?: number
   /** BEAR only: BTC 1h RSI14 > floor or close > EMA(fast). B's stabilization guard. */
   btcOk?: boolean
+  /** Test/paper mode: A's regime minimum is reported but not enforced, so the trade is still allowed. */
+  enforceMinScore?: boolean
 }
 
 /** Best eligible strategy for one symbol (or none) plus every signal that a filter rejected. */
@@ -168,7 +172,7 @@ export function evaluateSymbol(strategy: Strat, row: Row, rsPct: number, degrade
       blocked.push({ symbol: row.symbol, strategy: 'A', reason: 'strategy_degraded', detail: 'Donchian is frozen after a losing streak' })
       return { pick: null, blocked }
     }
-    if (!(score >= minScore)) {
+    if (opts.enforceMinScore !== false && !(score >= minScore)) {
       blocked.push({ symbol: row.symbol, strategy: 'A', reason: 'score_below_min', detail: `score ${f2(score)} < min ${f2(minScore)}` })
       return { pick: null, blocked }
     }
@@ -179,7 +183,7 @@ export function evaluateSymbol(strategy: Strat, row: Row, rsPct: number, degrade
     }
     // `targetCostMultiple` (1R / round-trip cost) is derived from `costInR`; the cost gate above is the
     // single source of truth. A separate edge gate used to duplicate it with a weaker threshold.
-    return { pick: { symbol: row.symbol, strategy: 'A', score, stopAtr: P.A.stopAtr, costInR, targetCostMultiple, atr: row.atr14, volumeUsdMedian: Number.isFinite(row.volumeUsdMedian) ? row.volumeUsdMedian : 0, slip }, blocked }
+    return { pick: { symbol: row.symbol, strategy: 'A', score, minScore, stopAtr: P.A.stopAtr, costInR, targetCostMultiple, atr: row.atr14, volumeUsdMedian: Number.isFinite(row.volumeUsdMedian) ? row.volumeUsdMedian : 0, slip }, blocked }
   }
 
   // ---- strategy B ----
