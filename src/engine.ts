@@ -90,31 +90,32 @@ const rejectEntry = (bot: BotRow, st: BotState, fx: Fx, o: StepOpts, t: number, 
 export { rejectEntry }
 
 /**
- * Unit profit at the take-profit, as a fraction of the fill price, and the stop-slippage stress that has to fit
- * inside it. `profitFrac` matches `takeProfitPrice()`: the target is `notional * (1 + pct/100)` net of the exit
- * fee/slippage, and the entry fee leaves fewer units, so the net profit is `pct% / (1 - fee)` per unit. Without a
- * take-profit `profitFrac` is Infinity, so the standard ATR stops apply untouched.
+ * Percentage of entry capital that puts the net take-profit exactly `P.risk.tpAtr` ATR above the fill.
+ * `takeProfitPrice()` sells for `notional * (1 + pct/100)` net of the exit fee and slippage, so inverting it
+ * gives the percentage that corresponds to that price move. The engine overwrites `bot.tp_pct` with this value
+ * on every fill.
  */
-function tpRiskBudget(bot: BotRow, slip: number): { profitFrac: number; stressFrac: number } {
-  const stressFrac = slip * P.stopSlipMult
-  if (!(bot.tp_pct && bot.tp_pct > 0)) return { profitFrac: Infinity, stressFrac }
-  return { profitFrac: (bot.tp_pct / 100) / (1 - P.fee), stressFrac }
+export function entryTakeProfitPct(fill: number, atr: number, notional: number, qty: number, slip: number): number {
+  if (!(fill > 0) || !(notional > 0) || !(qty > 0)) return 0
+  const target = fill + P.risk.tpAtr * atr
+  const net = (1 - P.fee) * (1 - slip)
+  const pct = 100 * ((target * qty * net) / notional - 1)
+  return pct > 0 ? pct : 0
 }
 
 /**
- * Stop levels for an entry. Without a take-profit: the standard 2.0 ATR initial / 2.0 ATR hard stops.
- * With one: both are tightened so the worst-case loss (hard-stop distance + the 5x stop-slippage stress)
- * never exceeds the TP's net unit profit — a minimum 1:1 reward/risk.
+ * Stop levels for an entry. The take-profit is fixed at `P.risk.tpAtr` ATR above the fill, so the worst-case loss
+ * (hard-stop distance + the 5x stop-slippage stress) must fit inside that profit — a minimum 1:1 reward/risk. The
+ * standard 1.0 ATR initial / 1.0 ATR hard stops apply unless the TP is tighter.
  */
-function entryStops(bot: BotRow, pend: NonNullable<BotState['pending']>, fill: number):
+function entryStops(pend: NonNullable<BotState['pending']>, fill: number):
   { ok: true; stop: number; hard: number; stopDist: number } | { ok: false; why: string } {
   const slip = pend.slip ?? P.slip.mid
   const atr = pend.atr!
-  const { profitFrac, stressFrac } = tpRiskBudget(bot, slip)
-  const slipStress = fill * stressFrac
+  const slipStress = fill * slip * P.stopSlipMult
   // The 5x stop-slippage stress is part of the risk, so reserve it before sizing the stop.
-  const room = (profitFrac - stressFrac) * fill
-  if (profitFrac !== Infinity && !(room > 0)) return { ok: false, why: 'take-profit too close to cover the stop slippage' }
+  const room = P.risk.tpAtr * atr - slipStress
+  if (!(room > 0)) return { ok: false, why: 'take-profit too close to cover the stop slippage' }
   const atrHard = P.risk.hardStopAtr * atr
   const hardDist = Math.min(atrHard, room)           // the actual risk distance
   const stopDist = hardDist + slipStress
@@ -131,7 +132,7 @@ function entryStops(bot: BotRow, pend: NonNullable<BotState['pending']>, fill: n
 export function sizeEntry(bot: BotRow, pend: NonNullable<BotState['pending']>, fill: number):
   { ok: true; notional: number; stop: number; hard: number; stopDist: number } | { ok: false; why: string } {
   if (!(bot.cash > 0)) return { ok: false, why: 'no cash' }
-  const z = entryStops(bot, pend, fill)
+  const z = entryStops(pend, fill)
   if (!z.ok) return z
   const notional = bot.cash
   if (!(notional >= P.minNotional)) return { ok: false, why: `notional ${notional.toFixed(2)} USDT below the ${P.minNotional} USDT minimum` }
@@ -164,6 +165,9 @@ export function breakevenPrice(pos: Position): number {
 function openPosition(bot: BotRow, st: BotState, fx: Fx, o: StepOpts, t: number, pend: NonNullable<BotState['pending']>,
   p: { fill: number; notional: number; qty: number; fee: number; stop: number; hard: number; stopDist: number; high: number; close: number; slip: number; orderRef?: string }) {
   bot.cash -= p.notional
+  // Every entry overwrites the take-profit: 3 ATR from the fill, stored as the equivalent percentage of entry
+  // capital so takeProfitPrice() / the dashboard / live exits all read the same value.
+  bot.tp_pct = entryTakeProfitPct(p.fill, pend.atr!, p.notional, p.qty, p.slip)
   st.position = {
     symbol: pend.symbol, strategy: pend.strategy, entryTs: t, entryFill: p.fill, qty: p.qty, notional: p.notional,
     initialStop: p.stop, stop: p.stop, hardStop: p.hard,
@@ -200,7 +204,7 @@ export function applyLiveEntry(bot: BotRow, st: BotState, fx: Fx, o: StepOpts, t
   const fill = real.usdt / real.qty
   const slip = pend.slip ?? P.slip.mid
   // Same capped stops as the simulated path. The pre-buy sizeEntry() check already ran at the reference price.
-  const z = entryStops(bot, pend, fill)
+  const z = entryStops(pend, fill)
   const stop = z.ok ? z.stop : fill - P.risk.stopAtr * pend.atr!
   const hard = z.ok ? z.hard : fill - P.risk.hardStopAtr * pend.atr!
   const stopDist = z.ok ? z.stopDist : (fill - hard) + fill * slip * P.stopSlipMult
@@ -250,7 +254,7 @@ function manage(bot: BotRow, st: BotState, fx: Fx, o: StepOpts, i: number, t: nu
   const beArmed = bot.breakeven && (tp != null
     ? pos.highestHigh >= pos.entryFill + P.risk.breakeven.tpArmFraction * (tp - pos.entryFill)
     : pos.maxUnrealizedR >= P.risk.breakeven.atR)
-  const be = beArmed ? breakevenPrice(pos) + P.risk.breakeven.bufferAtr * atr : null
+  const be = beArmed ? breakevenPrice(pos) : null
 
   const trail = pos.highestClose - P.risk.trailAtr * atr
   // The per-bot "disable trailing" flag keeps the stop at its initial level: the ATR trail is skipped, while the

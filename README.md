@@ -85,9 +85,9 @@ bun run smoke               # end-to-end: app + worker against a mock Binance an
     3 ATR from its 6-bar high. Their bots therefore pull `BTCUSDT` even when it is not in the trading universe.
 - **Shared position risk.** Every entry commits the bot's whole cash allocation (the allocation is the risk budget);
   the worst-case stop distance (initial/hard stop + 5× stop slippage) defines the loss the position can take. The
-  engine always applies the 2 ATR initial/hard stop resting on the exchange, the 2 ATR close trail, the stagnation exit
-  at bar 24 if the trade never reached +1R, and the 48-bar time stop. Take-profit and stop-to-breakeven are per-bot
-  options.
+  engine always applies the 1 ATR initial/hard stop resting on the exchange, the 2 ATR close trail, the stagnation exit
+  at bar 24 if the trade never reached +1R, and the 48-bar time stop. The take-profit is fixed at 3 ATR above each
+  fill; stop-to-breakeven is a per-bot option.
 - **No manual asset selection.** A dynamic universe filter (`src/universe.ts`) is rebuilt twice a day, at **00:00 and
   11:45 UTC**, using three layers: (1) eligibility from `exchangeInfo` plus Binance's public product metadata (TRADING,
   USDT quote, spot, no `Monitoring`- or `bStocks`-tagged, stable, leveraged or wrapped assets; `Seed` listings are
@@ -129,25 +129,24 @@ analytics and the transaction log.
 
 **Capital allocation is the risk.** Every bot commits its entire cash balance on each entry — there is no separate
 risk-percentage budget or position cap. The capital allocated to a bot is therefore what is at stake: the initial stop
-(2 ATR initial / 2 ATR hard, plus the 5× stop-slippage stress) determines the
+(1 ATR initial / 1 ATR hard, plus the 5× stop-slippage stress) determines the
 actual worst-case loss of the trade. Only allocate capital that is meant to be fully exposed. The schema v9 upgrade
 removes the old per-bot override flag; existing bots keep their capital but switch to whole-cash entries.
 
-**Take-profit** (optional): a PnL threshold as a percentage of the entry capital. The dashboard shows a slider; the
-equity readout above it is the base capital (current cash while flat, the entry capital while in a trade) plus the
-selected PnL. The bot exits at market as soon as the position reaches that net target (the threshold is grossed up for
-the exit fee and slippage). Set it to 0 to disable. The threshold is checked intrabar by the 1s websocket price feed
-(with the 15s REST monitor as the fallback) and again on every closed bar; editing it also applies to an open trade. **A take-profit also caps the stop:** the hard stop and
-the initial/trail reference are tightened so the worst-case loss (stop distance + the 5× stop-slippage stress) cannot
-exceed the TP's net profit — a minimum 1:1 payoff. A tight TP simply makes the round trip a larger share of the
-realized risk. Only a TP smaller than the stop-slippage stress itself is rejected (the stop would sit at or above the
-fill).
+**Take-profit** (fixed at every entry): the engine overwrites the stored percentage on each fill so the net target sits
+exactly **3 ATR above the entry price** (the percentage is grossed up for the exit fee and slippage). The target is
+checked intrabar by the 1s websocket price feed (with the 15s REST monitor as the fallback) and again on every closed
+bar. The dashboard slider shows the last computed percentage; changing it only affects the current open trade until the
+next fill, when it is overwritten again. **The 3 ATR target also caps the stops:** the hard stop and the initial/trail
+reference are tightened so the worst-case loss (stop distance + the 5× stop-slippage stress) cannot exceed the TP's net
+profit — a minimum 1:1 payoff. Only a target smaller than the stop-slippage stress itself is rejected (the stop would
+sit at or above the fill).
 
 **Stop-to-breakeven** (optional): when enabled, the bot floors both the close-based trail and the
-resting exchange stop at **net breakeven + 0.15 ATR** (net breakeven is the exit price that returns the entry cost basis
-after the exit fee and slippage). Without a take-profit the arm is **+0.5R** of unrealized profit, unchanged. With a
-take-profit the arm is **50% of the distance to the TP**, so the stop is protected before the target instead of after
-it. Until the trail climbs above that floor the exchange stop sits exactly at breakeven; after that the normal
+resting exchange stop at **net breakeven** (the exit price that returns the entry cost basis after the exit fee and
+slippage; there is no extra ATR buffer). Without a take-profit the arm is **+0.5R** of unrealized profit, unchanged.
+With a take-profit the arm is **50% of the distance to the TP**, so the stop is protected before the target instead of
+after it. Until the trail climbs above that floor the exchange stop sits exactly at breakeven; after that the normal
 2 ATR trail takes over and the stop trails up. The dashboard exposes a checkbox next to the take-profit
 control; existing bots keep it disabled after the schema v8 migration, and editing it applies to an open trade too.
 Because the floor is persisted in the existing `stop`/`restingStop` fields, the live executor replaces the exchange stop

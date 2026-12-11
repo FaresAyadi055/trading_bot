@@ -19,14 +19,17 @@ export const P = {
 
   // ---- position risk (shared by every strategy) ----
   risk: {
-    stopAtr: 2.0,
-    hardStopAtr: 2.0,
+    /** Initial and resting stop distance (1R). */
+    stopAtr: 1.0,
+    hardStopAtr: 1.0,
     trailAtr: 2.0,
+    /** Take-profit distance above the fill, fixed at every entry and stored as a percentage of entry capital. */
+    tpAtr: 3.0,
     /**
-     * Optional per bot: floor both stops at net breakeven + `bufferAtr` ATR once the trade is protected. Without a
-     * take-profit the arm is `atR` of the initial-stop distance; with one it is `tpArmFraction` of the TP distance.
+     * Optional per bot: floor both stops at net breakeven once the trade is protected. Without a take-profit the arm
+     * is `atR` of the initial-stop distance; with one it is `tpArmFraction` of the TP distance.
      */
-    breakeven: { atR: 0.5, bufferAtr: 0.15, tpArmFraction: 0.5 },
+    breakeven: { atR: 0.5, tpArmFraction: 0.5 },
     /** Safety valve: free the slot if the trade never reached +1R by this bar. */
     stagnationBars: 24,
     stagnationMinR: 1.0,

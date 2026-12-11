@@ -27,11 +27,11 @@ function when(v: unknown, issues: Issue[]): When | undefined {
   return v as When
 }
 
-/** Take-profit threshold: percentage of entry capital, 0..200 (0 = disabled). */
+/** Take-profit percentage of entry capital, 0..200; every fill overwrites it with the 3 ATR equivalent. */
 const TAKE_PROFIT_MAX_PCT = 200
 function takeProfitPct(v: unknown, issues: Issue[], path = 'takeProfitPct'): number | undefined {
   if (typeof v !== 'number' || !Number.isFinite(v) || v < 0 || v > TAKE_PROFIT_MAX_PCT) {
-    issues.push({ path, message: `must be a number between 0 and ${TAKE_PROFIT_MAX_PCT} (percent of entry capital; 0 disables it)` })
+    issues.push({ path, message: `must be a number between 0 and ${TAKE_PROFIT_MAX_PCT} (percent of entry capital)` })
     return
   }
   return v

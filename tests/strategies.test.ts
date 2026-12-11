@@ -50,7 +50,7 @@ test('donchian: restores the 40-bar breakout rules without a regime filter', () 
   const sig = donchianStrategy.evaluate({ row: r, universe: [r], series: S, index: LAST })
   expect(sig).not.toBeNull()
   expect(sig!.entry).toBeUndefined()
-  expect(sig!.stopAtr).toBe(2)
+  expect(sig!.stopAtr).toBe(1)
   expect(sig!.score).toBeGreaterThan(0)
   expect(sig!.score).toBeLessThanOrEqual(1)
 })
@@ -157,8 +157,8 @@ test('bollinger reclaim: rejects a squeeze flush, weak volume, no reclaim and in
   // no flush in the last three bars
   const noFlush = reclaimSeries(); noFlush.l[LAST - 1] = 98.5; noFlush.c[LAST - 1] = 98.4
   expect(bollingerReclaimStrategy.evaluate({ row: r, universe: [r], series: noFlush, index: LAST, market: market() })).toBeNull()
-  // less than 1R of room to the mid band
-  const tight = reclaimSeries(); tight.bbMid[LAST] = 101.5
+  // less than 1R of room to the mid band (1R = 1 ATR with the new stop)
+  const tight = reclaimSeries(); tight.bbMid[LAST] = 100.9
   expect(bollingerReclaimStrategy.evaluate({ row: r, universe: [r], series: tight, index: LAST, market: market() })).toBeNull()
   // bearish context: below EMA200 and a steeply falling mid band
   const bear = reclaimSeries(); bear.bbMid[LAST - 24] = 110

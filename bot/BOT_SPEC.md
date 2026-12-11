@@ -11,14 +11,14 @@ window on 4h candles. Re-validate before trading real funds.)
 
 | element | value | reason |
 |---|---|---|
-| initial stop | **`entry − 2.0 × ATR14`** (capped to the TP's net profit when a take-profit is set) | Keep |
-| hard stop | **`entry − 2.0 × ATR14`**, resting intrabar; capped so hard-stop + 5× slip ≤ TP net profit (1:1) | The sizing distance is the realized risk budget |
+| initial stop | **`entry − 1.0 × ATR14`** (capped to the 3 ATR take-profit's net profit) | Keep |
+| hard stop | **`entry − 1.0 × ATR14`**, resting intrabar; capped so hard-stop + 5× slip ≤ the 3 ATR TP net profit (1:1) | The sizing distance is the realized risk budget |
 | resting stop ratchet | **`max(hardStop, trailStop)`**, updated each scan | The exchange order is the same level as the software trail, so it cannot exit earlier or later than the strategy |
 | trail | **`highest close − 2.0 × ATR14`** | The 1h ATR trail; never loosens |
 | disable trailing | **optional, off by default**: skip the trail and the kill-switch tighten; the stop stays at the initial level. The stop-to-breakeven floor still applies when enabled | Locks the risk at the entry stop while allowing a breakeven floor |
 | trail exit | close below the stop → exit at the next open | Keep |
-| stop-to-breakeven | **optional, off by default**: without a TP, after `maxUnrealizedR ≥ 0.5R`; with one, at 50% of the distance to the TP; floor both stops at net breakeven + 0.15 ATR | Protects a winner without waiting for the bar close |
-| take-profit | **optional, off by default**: exit when net PnL reaches a percentage of the entry capital | Per-bot risk choice |
+| stop-to-breakeven | **optional, off by default**: without a TP, after `maxUnrealizedR ≥ 0.5R`; with one, at 50% of the distance to the TP; floor both stops at net breakeven (no extra buffer) | Protects a winner without waiting for the bar close |
+| take-profit | **fixed at every entry: 3.0 ATR above the fill**, stored as the equivalent percentage of entry capital (the per-bot setting is overwritten on the fill) | Locks a 3:1 gross target against the 1 ATR stop |
 | time stop | **`barsHeld ≥ 48`** | Safety valve only |
 | stagnation exit | **exit at bar 24 if max unrealized < +1R** | Frees capital under one-trade-at-a-time |
 | sizing | **whole cash per entry** (the bot's capital allocation is the risk budget) | No separate risk % or position cap; the worst-case stop distance defines the loss |
