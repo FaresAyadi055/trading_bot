@@ -7,18 +7,11 @@ if (!accessToken) throw new Error('ACCESS_TOKEN is not set. Copy .env.example to
 /**
  * MODE=live trades real funds on Binance spot. MODE=test is paper trading: real mainnet prices, simulated fills,
  * no API keys, and its own database under `data-test/` (seeded from the live database on first boot).
- *
- * MODE=dual runs both engines side by side (src/dual.ts): a supervisor process that serves the dashboard and
- * starts one `live` and one `test` child process, each with its own database. The supervisor itself never
- * trades and never opens a database; `config.mode` is only meaningful inside an engine process, where it is
- * always `live` or `test` (the supervisor starts the children with an explicit MODE).
  */
 export type Mode = 'live' | 'test'
 const rawMode = (process.env.MODE ?? '').trim().toLowerCase()
-if (rawMode !== 'live' && rawMode !== 'test' && rawMode !== 'dual') throw new Error(`MODE must be "live", "test" or "dual" (got "${process.env.MODE ?? ''}"). Set it in .env.`)
-const dual = rawMode === 'dual'
-// The supervisor validates like a live engine: it must refuse to boot when the live child could not trade.
-const mode: Mode = dual ? 'live' : rawMode
+if (rawMode !== 'live' && rawMode !== 'test') throw new Error(`MODE must be "live" or "test" (got "${process.env.MODE ?? ''}"). Set it in .env.`)
+const mode: Mode = rawMode
 
 const apiKey = process.env.BINANCE_API_KEY ?? ''
 const apiSecret = process.env.BINANCE_API_SECRET ?? ''
@@ -42,10 +35,6 @@ const liveDbPath = process.env.DB_PATH && process.env.DB_PATH !== ':memory:' ? p
 const dbPath = memoryDb ? ':memory:' : mode === 'test' ? (process.env.TEST_DB_PATH ?? 'data-test/trading.sqlite') : liveDbPath
 
 const port = Number(process.env.PORT ?? 3000)
-// MODE=dual: the engines listen on loopback only, behind the supervisor (which owns PORT).
-const dualLivePort = Math.floor(num(process.env.LIVE_PORT, port + 1))
-const dualTestPort = Math.floor(num(process.env.TEST_PORT, port + 2))
-if (dual && new Set([port, dualLivePort, dualTestPort]).size !== 3) throw new Error('MODE=dual needs three different ports (PORT, LIVE_PORT, TEST_PORT).')
 /** Bind address. Loopback by default; HOST=0.0.0.0 makes the dashboard reachable on the LAN. */
 const host = process.env.HOST?.trim() || '127.0.0.1'
 // HOST=0.0.0.0 is a bind address, not something a browser can open.
@@ -60,17 +49,6 @@ const defaultWsBase = /^https?:\/\/api\.binance\.com$/.test(dataBase)
 
 export const config = {
   mode,
-  /** MODE=dual: this process is the supervisor (dashboard + gateway) of a live and a test engine. */
-  dual,
-  /** Loopback ports of the live / test engine processes (MODE=dual only). */
-  dualLivePort,
-  dualTestPort,
-  /**
-   * Test engine only: path of the live database to take the universe from instead of scanning it again.
-   * Set by the supervisor in MODE=dual; it can also be set by hand to share a universe between two separately
-   * started instances. Empty = this engine runs its own universe scan.
-   */
-  universeSource: mode === 'test' && !dual ? (process.env.UNIVERSE_SHARE_FROM?.trim() ?? '') : '',
   port,
   host,
   /** Address to open in the browser (BASE_URL); defaults to http://<HOST>:<PORT>. */
@@ -84,8 +62,6 @@ export const config = {
   accessToken,
   telegramToken: process.env.TELEGRAM_BOT_TOKEN ?? '',
   telegramChatId: process.env.TELEGRAM_CHAT_ID ?? '',
-  /** Prepended to every Telegram message (the supervisor tags the paper engine so both can share one chat). */
-  telegramPrefix: process.env.TELEGRAM_PREFIX ?? '',
   apiKey: mode === 'test' ? '' : apiKey,
   apiSecret: mode === 'test' ? '' : apiSecret,
   /** Real execution/account endpoint (only used in live mode). */

@@ -33,7 +33,6 @@ dialog{max-width:520px}
 .aplist div{display:flex;justify-content:space-between;gap:8px;padding:5px 10px;cursor:pointer;border-bottom:1px solid var(--line)}
 .aplist div:hover,.aplist div.on{background:var(--bg)}.aplist div.picked{color:var(--acc);font-weight:600}
 .aplist small{color:var(--mut)}
-.badge.switch{cursor:pointer;font-family:inherit;line-height:1.5}.badge.switch:hover{filter:brightness(1.12);border-color:var(--fg)}
 .badge.live{color:#fff;background:var(--dn);border-color:var(--dn);font-weight:700}.badge.test{color:#000;background:var(--warn);border-color:var(--warn);font-weight:700}
 .bar{height:12px;border-radius:99px;background:var(--line);overflow:hidden;display:flex;margin:6px 0}.bar i{display:block;height:100%}
 .bar .a{background:var(--acc)}.bar .p{background:var(--up)}.bar .over{background:var(--dn)}
@@ -53,7 +52,7 @@ input[type=range]:focus-visible{outline:2px solid var(--acc);outline-offset:4px}
 <dialog id="dlg"></dialog>
 <script>
 'use strict';
-const SN={A:'Donchian',B:'Bollinger'};
+const sname=(id)=>id?(status?.strategies?.[id]||id):'';
 const $=(s)=>document.querySelector(s);
 const esc=(s)=>String(s??'').replace(/[&<>"']/g,(c)=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const fmt=(n,d=2)=>n==null||!isFinite(n)?'–':Number(n).toLocaleString('en-US',{maximumFractionDigits:d,minimumFractionDigits:d});
@@ -61,22 +60,10 @@ const cls=(n)=>n>0?'up':n<0?'dn':'';
 const sgn=(n,d=2)=>(n>0?'+':'')+fmt(n,d);
 let authed=false,booted=false;
 let bots=[],status=null,capital=null,universe=null,capErr='',prices={},open=new Set(),details={};
-// MODE=dual: the server runs a live and a paper engine side by side. `view` is the engine this tab looks at and acts on.
-let modeInfo=null,view=null,viewErr='';
-const VIEW_KEY='tb_view';
-const loadView=()=>{try{const v=localStorage.getItem(VIEW_KEY);return v==='live'||v==='test'?v:null}catch{return null}};
-const saveView=(v)=>{try{localStorage.setItem(VIEW_KEY,v)}catch{}};
-const apiBase=()=>modeInfo?.dual?'/api/'+view:'/api';
-function switchView(){
-  if(!modeInfo?.dual)return;
-  view=view==='live'?'test':'live';saveView(view);
-  stopPrices();bots=[];status=null;capital=null;universe=null;capErr='';prices={};open=new Set();details={};viewErr='';
-  render();refresh();
-}
 const timeAgo=(ms)=>{if(!ms)return 'never';const s=Math.round((Date.now()-ms)/1000);return s<90?s+'s ago':s<5400?Math.round(s/60)+'m ago':Math.round(s/3600)+'h ago'};
 
 async function api(method,path,body){
-  const r=await fetch((path==='/mode'?'/api':apiBase())+path,{method,credentials:'same-origin',headers:{'content-type':'application/json'},body:body?JSON.stringify(body):undefined});
+  const r=await fetch('/api'+path,{method,credentials:'same-origin',headers:{'content-type':'application/json'},body:body?JSON.stringify(body):undefined});
   if(r.status===401){authed=false;if(booted)render();throw new Error('unauthorized')}
   const j=await r.json().catch(()=>null);
   if(!r.ok){
@@ -141,27 +128,18 @@ function syncPrices(){
 async function refresh(){
   if(!authed&&booted)return; // the session ended: wait for an explicit sign-in
   try{
-    if(!modeInfo){
-      try{modeInfo=await api('GET','/mode')}catch(e){if(e.message==='unauthorized')throw e;modeInfo={dual:false}}
-      if(modeInfo.dual){view=loadView()||modeInfo.default||'live';authed=true} // /mode passed the auth check
-    }
-    const v=view; // a late answer from the engine we just switched away from is dropped
-    const [nb,ns]=await Promise.all([api('GET','/bots'),api('GET','/status')]);
-    if(v!==view)return;
-    bots=nb;status=ns;viewErr='';
+    [bots,status]=await Promise.all([api('GET','/bots'),api('GET','/status')]);
+    // Auth is known: open the price stream before the slower capital/details fetches. Previously this
+    // ran while `authed` was still false, so a reload with an open position connected nothing (no
+    // symbol = no stream) until the next 15s refresh — the dashboard looked frozen.
     authed=true;
     syncPrices();
-    let nu=null,nc=null,ne='';
-    try{nu=await api('GET','/universe')}catch(e){if(e.message==='unauthorized')throw e;nu=null}
-    try{nc=await api('GET','/capital')}catch(e){if(e.message==='unauthorized')throw e;nc=null;ne=e.message}
-    const nd={};
-    for(const id of open){nd[id]=await api('GET','/bots/'+id+'/transactions?limit=500')}
-    if(v!==view)return;
-    universe=nu;capital=nc;capErr=ne;for(const id of open)details[id]=nd[id];
+    try{universe=await api('GET','/universe')}catch(e){if(e.message==='unauthorized')throw e;universe=null}
+    try{capital=await api('GET','/capital');capErr=''}catch(e){if(e.message==='unauthorized')throw e;capital=null;capErr=e.message}
+    for(const id of open){details[id]=await api('GET','/bots/'+id+'/transactions?limit=500')}
     booted=true;render();
   }catch(e){
     if(e.message==='unauthorized'){authed=false;booted=true;stopPrices();render()}
-    else if(modeInfo?.dual&&authed){viewErr=`${view.toUpperCase()} engine: ${e.message}`;booted=true;render()}
     else console.error(e);
   }
 }
@@ -220,9 +198,9 @@ function universePanel(){
   const sel=u.selected||[],rows=(u.rows||[]).filter(r=>r.selected);
   const progress=s?.progress&&s.progress!=='done'?` · scan ${esc(s.progress)}`:'';
   return `<div class="card"><div class="row" style="justify-content:space-between"><strong>Dynamic universe</strong>
-    <span class="mut">${sel.length} / ${u.maxAssets} selected · ${u.candidates} candidates · ${u.shared?'shared from live · ':''}refreshed ${timeAgo(u.updatedAt)}${progress} · <a href="#" data-act="universe-refresh">${u.shared?'sync from live now':'refresh now'}</a></span></div>
+    <span class="mut">${sel.length} / ${u.maxAssets} selected · ${u.candidates} candidates · refreshed ${timeAgo(u.updatedAt)}${progress} · <a href="#" data-act="universe-refresh">refresh now</a></span></div>
     <div class="sel">${sel.map(x=>`<span class="badge" title="${esc(rows.find(r=>r.symbol===x)?.reason||'')}">${esc(x.replace('USDT',''))}</span>`).join('')||'<span class="mut">No asset passes the filters yet — a scan runs twice a day, at 00:00 and 11:45 UTC.</span>'}</div>
-    <div class="row" style="margin-top:6px">${u.shared?`<span class="mut" style="font-size:12px">The paper engine copies the universe the live engine scans (same assets, same max). Change the max or start a scan in the LIVE view.</span>`:`<label style="margin:0">Max assets</label><input id="umax" type="number" min="1" max="500" step="1" value="${u.maxAssets}" style="width:90px"><button data-act="universe-save">Save</button>`}${s?.error?`<span class="dn" style="font-size:12px">${esc(s.error)}</span>`:''}</div>
+    <div class="row" style="margin-top:6px"><label style="margin:0">Max assets</label><input id="umax" type="number" min="1" max="500" step="1" value="${u.maxAssets}" style="width:90px"><button data-act="universe-save">Save</button>${s?.error?`<span class="dn" style="font-size:12px">${esc(s.error)}</span>`:''}</div>
   </div>`;
 }
 function botCard(b){
@@ -244,18 +222,18 @@ function botCard(b){
       <div><div class="k">Fees paid</div><div class="v">${fmt(s.fees)}</div></div>
     </div>
     <div class="k" style="margin-top:12px">Equity curve (USDT, per closed trade, last point marked live)</div>${spark(s.curve)}
-    <div class="k" style="margin:10px 0 4px">Regime &amp; account protections</div>
-    <div class="scroll"><table><tr><th>Regime</th><th>Min score</th><th>Cooldown</th><th>Paused</th><th>Loss streak</th><th>Rolling R</th><th>Drawdown</th><th>Frozen</th><th>Signals ${esc(b.strategy)}</th><th>Blocked</th></tr>
-    <tr><td>${b.account.regime}</td><td>${fmt(b.account.minScore)}</td><td>${b.noCooldown&&b.strategy!=='B'?'off':b.account.cooldownLeft}</td><td>${b.account.paused?'yes':'no'}</td><td>${b.account.consecutiveLosses}</td><td>${fmt(b.account.weekR)}</td><td>${fmt(b.account.drawdownPct*100,1)}%</td><td>${b.account.frozen[b.strategy]?SN[b.strategy]||esc(b.strategy):'–'}</td><td>${b.counters['executed'+b.strategy]||0} trades</td><td>${Object.entries(b.counters).filter(([k])=>k.startsWith('blocked_')).reduce((a,[,v])=>a+v,0)}</td></tr></table></div>
+    <div class="k" style="margin:10px 0 4px">Account protections</div>
+    <div class="scroll"><table><tr><th>Cooldown</th><th>Paused</th><th>Loss streak</th><th>Rolling R</th><th>Drawdown</th><th>Trades</th><th>Blocked</th></tr>
+    <tr><td>${b.noCooldown?'off':b.account.cooldownLeft}</td><td>${b.account.paused?'yes':'no'}</td><td>${b.account.consecutiveLosses}</td><td>${fmt(b.account.weekR)}</td><td>${fmt(b.account.drawdownPct*100,1)}%</td><td>${b.counters.executed||0}</td><td>${Object.entries(b.counters).filter(([k])=>k.startsWith('blocked_')).reduce((a,[,v])=>a+v,0)}</td></tr></table></div>
     <div class="k" style="margin-top:6px">Data pulled for this bot: ${b.tracking.pulled.length?esc(b.tracking.pulled.slice(0,12).join(', '))+(b.tracking.pulled.length>12?'…':''):'–'}${b.tracking.paused.length?` · paused while in a trade: ${b.tracking.paused.length}`:''}</div>
     <div class="k" style="margin:10px 0 4px">Transaction log</div>
     <div class="scroll"><table><tr><th>Time</th><th>Asset</th><th>Side</th><th>Strat</th><th>Price</th><th>Qty</th><th>P/L USDT</th><th>P/L %</th><th>R</th><th>Exit</th><th>Cash</th></tr>
-    ${txs.slice(0,100).map(t=>`<tr><td>${new Date(t.ts).toLocaleString()}</td><td>${esc(t.symbol||'')}</td><td>${t.action}</td><td>${t.strategy?SN[t.strategy]||esc(t.strategy):''}</td><td>${fmt(t.price,4)}</td><td>${fmt(t.qty,6)}</td><td class="${cls(t.pnl)}">${t.pnl==null?'':sgn(t.pnl)}</td><td class="${cls(t.pnl_pct)}">${t.pnl_pct==null?'':sgn(t.pnl_pct)}</td><td>${t.r_multiple==null?'':fmt(t.r_multiple)}</td><td>${esc(t.exit_reason||'')}</td><td>${fmt(t.cash_after)}</td></tr>`).join('')||'<tr><td colspan="11" class="mut">No transactions yet.</td></tr>'}</table></div>`;
+    ${txs.slice(0,100).map(t=>`<tr><td>${new Date(t.ts).toLocaleString()}</td><td>${esc(t.symbol||'')}</td><td>${t.action}</td><td>${esc(sname(t.strategy))}</td><td>${fmt(t.price,4)}</td><td>${fmt(t.qty,6)}</td><td class="${cls(t.pnl)}">${t.pnl==null?'':sgn(t.pnl)}</td><td class="${cls(t.pnl_pct)}">${t.pnl_pct==null?'':sgn(t.pnl_pct)}</td><td>${t.r_multiple==null?'':fmt(t.r_multiple)}</td><td>${esc(t.exit_reason||'')}</td><td>${fmt(t.cash_after)}</td></tr>`).join('')||'<tr><td colspan="11" class="mut">No transactions yet.</td></tr>'}</table></div>`;
   }
   return `<div class="card" data-id="${b.id}">
     <div class="row" style="justify-content:space-between">
       <div class="row"><strong>${esc(b.name)}</strong><span class="mut">#${b.id}</span>
-        <span class="badge ${b.status==='active'?'on':'off'}">${b.status}</span><span class="badge" title="strategy ${esc(b.strategy)}">${esc(b.strategyName||SN[b.strategy]||b.strategy)} (${esc(b.strategy)})</span><span class="badge">${b.mode}</span>${b.takeProfitPct?`<span class="badge wait" title="auto-exit at +${fmt(b.takeProfitPct,1)}% of entry capital">TP +${fmt(b.takeProfitPct,1)}%</span>`:''}${b.breakeven?'<span class="badge wait" title="stop floored at net breakeven after +0.5R (or 50% of the TP), then trails up">BE</span>':''}${b.noTrailing?'<span class="badge" title="trailing disabled: the stop stays at its initial level (the breakeven floor still applies when enabled)">no trail</span>':''}${b.noCooldown?'<span class="badge" title="post-exit cooldown disabled">no CD</span>':''}
+        <span class="badge ${b.status==='active'?'on':'off'}">${b.status}</span><span class="badge">${b.mode}</span>${b.takeProfitPct?`<span class="badge wait" title="auto-exit at +${fmt(b.takeProfitPct,1)}% of entry capital">TP +${fmt(b.takeProfitPct,1)}%</span>`:''}${b.breakeven?'<span class="badge wait" title="stop floored at net breakeven after +0.5R (or 50% of the TP), then trails up">BE</span>':''}${b.noTrailing?'<span class="badge" title="trailing disabled: the stop stays at its initial level (the breakeven floor still applies when enabled)">no trail</span>':''}${b.noCooldown?'<span class="badge" title="post-exit cooldown disabled">no CD</span>':''}
         ${b.assets.slice(0,8).map(a=>`<span class="badge ${b.tracking.paused.includes(a)?'wait':''}" title="${b.tracking.paused.includes(a)?'not pulled while the bot is in a trade':''}">${a.replace('USDT','')}</span>`).join('')}${b.assets.length>8?`<span class="badge">+${b.assets.length-8}</span>`:''} ${pend}</div>
       <div class="row">
         ${b.status==='active'?`<button data-act="deactivate" data-id="${b.id}">Deactivate…</button>`:`<button class="pri" data-act="activate" data-id="${b.id}">Activate</button>`}
@@ -271,15 +249,9 @@ function botCard(b){
       <div><div class="k">Total P/L</div><div class="v ${cls(pnl)}">${sgn(pnl)} (${sgn(pct)}%)</div></div>
       <div><div class="k">Cash</div><div class="v">${fmt(b.cash)}</div></div>
       <div><div class="k">Capital base</div><div class="v">${fmt(b.initialCapital)}</div></div>
-      <div><div class="k">Position</div><div class="v" style="font-size:14px">${p?`${p.symbol} ${SN[p.strategy]} (${p.strategy}) · ${fmt(p.qty,6)} @ ${fmt(p.entryFill,4)}<br><span class="${cls(u)}">${sgn(u)} unrealized</span> · stop ${fmt(p.stop,4)}${stopPct==null?'':` <span class="${stopPct>=0?'dn':'mut'}" title="price has to fall ${fmt(Math.abs(stopPct),1)}% from ${fmt(markPx,4)} to reach the stop">(${sgn(stopPct,1)}%)</span>`}${b.breakevenArmed?' · <span class="up" title="stop floored at net breakeven">BE</span>':''}${b.takeProfitPrice?` · TP ${fmt(b.takeProfitPrice,4)}`:''}`:b.pendingOrder?`${esc(b.pendingOrder.kind)} queued for ${b.pendingOrder.symbol} (${SN[b.pendingOrder.strategy]})`:'<span class="mut">flat</span>'}</div></div>
+      <div><div class="k">Position</div><div class="v" style="font-size:14px">${p?`${p.symbol} ${esc(p.strategyName||p.strategy)} (${esc(p.strategy)}) · ${fmt(p.qty,6)} @ ${fmt(p.entryFill,4)}<br><span class="${cls(u)}">${sgn(u)} unrealized</span> · stop ${fmt(p.stop,4)}${stopPct==null?'':` <span class="${stopPct>=0?'dn':'mut'}" title="price has to fall ${fmt(Math.abs(stopPct),1)}% from ${fmt(markPx,4)} to reach the stop">(${sgn(stopPct,1)}%)</span>`}${b.breakevenArmed?' · <span class="up" title="stop floored at net breakeven">BE</span>':''}${b.takeProfitPrice?` · TP ${fmt(b.takeProfitPrice,4)}`:''}`:b.pendingOrder?`${esc(b.pendingOrder.kind)} queued for ${b.pendingOrder.symbol} (${esc(b.pendingOrder.strategyName||b.pendingOrder.strategy)})`:'<span class="mut">flat</span>'}</div></div>
       <div><div class="k">${p?'Current trade P/L':'Last trade P/L'}</div><div class="v ${cls(tradePnl)}">${tradePnl==null?'–':`${sgn(tradePnl)}${tradePct==null?'':` <span style="font-size:12px">(${sgn(tradePct)}%)</span>`}`}</div><div class="mut" style="font-size:11px">${p?`${esc(p.symbol)}${tradeR==null?'':` · ${fmt(tradeR)}R`}`:lt?`${esc(lt.symbol||'')}${lt.exitReason?` · ${esc(lt.exitReason)}`:''} · ${timeAgo(lt.ts)}`:'no closed trades yet'}</div></div>
     </div>${more}</div>`;
-}
-function modeBadge(){
-  const dual=!!modeInfo?.dual,m=dual?view:status?.mode;
-  const what=m==='live'?'real funds on Binance spot':'paper trading: real prices, simulated fills, no real funds';
-  if(dual)return `<button class="badge switch ${m==='live'?'live':'test'}" data-act="switch-mode" title="${what} — click to switch to ${m==='live'?'TEST':'LIVE'}">${m.toUpperCase()} ⇄</button>`;
-  return `<span class="badge ${m==='live'?'live':'test'}" title="${what}">${m?m.toUpperCase():'…'}</span>`;
 }
 function render(){
   const el=$('#app');
@@ -293,11 +265,10 @@ function render(){
     return;
   }
   const tot=bots.reduce((a,b)=>a+mark(b),0),cap=bots.reduce((a,b)=>a+b.initialCapital,0);
-  el.innerHTML=`<header><h1>Trading bot ${modeBadge()}</h1>
+  el.innerHTML=`<header><h1>Trading bot <span class="badge ${status?.mode==='live'?'live':'test'}" title="${status?.mode==='live'?'real funds on Binance spot':'paper trading: real prices, simulated fills, no real funds'}">${status?status.mode.toUpperCase():'…'}</span></h1>
     <div class="row mut"><span>${[...new Set(bots.filter(b=>b.position).map(b=>b.position.symbol))].map(s=>`${s.replace('USDT','')} ${fmt(prices[s],prices[s]>=100?2:prices[s]>=1?4:8)}`).join(' · ')}</span></div>
     <div class="row"><button class="pri" data-act="create">+ New bot</button><button data-act="logout">Sign out</button></div></header>
   <main>
-    ${viewErr?`<div class="alert">${esc(viewErr)}</div>`:''}
     <div class="card"><div class="row" style="justify-content:space-between"><strong>Profile</strong>
       <span class="mut">session cookie · ${esc(status?.strategy||'')} · schema v${esc(status?.schemaVersion||'')}</span></div>
       <div class="grid" style="margin-top:8px">
@@ -341,22 +312,16 @@ function wireTakeProfit(dlg, base, baseLabel){
   render();
 }
 async function download(id){
-  const r=await fetch(apiBase()+'/bots/'+id+'/export',{credentials:'same-origin'});
+  const r=await fetch('/api/bots/'+id+'/export',{credentials:'same-origin'});
   const url=URL.createObjectURL(await r.blob());const a=document.createElement('a');a.href=url;a.download='bot-'+id+'.json';a.click();URL.revokeObjectURL(url);
 }
 document.addEventListener('click',async(e)=>{
   const t=e.target.closest('[data-act]');if(!t)return;e.preventDefault();
   const {act,id,type}=t.dataset,b=bots.find(x=>x.id===id);
   try{
-    if(act==='switch-mode')switchView();
-    else if(act==='logout'){stopPrices();await fetch('/api/session',{method:'DELETE',credentials:'same-origin'});authed=false;booted=true;render()}
-    else if(act==='create'){
-      const testMode=status?.bAvailable===true;
-      modal(`<h3 style="margin-top:0">New bot</h3><label>Name (optional)</label><input id="n" style="width:100%">
-      <label>Strategy</label><select id="st" style="width:100%"><option value="A">A · Donchian — 40-bar breakout above EMA200</option><option value="B" ${testMode?'':'disabled'}>B · Bollinger — 1h rebound / expansion${testMode?'':' (test mode only)'}</option></select>
-      <div class="mut" style="font-size:12px">A rides sustained trends. B targets short 10–20% spikes: lower-band washout reclaims and upper-band squeeze/expansion breaks, long-only on the same dynamic universe.</div>
-      <label>Trading universe — the dynamic filter selects ${universe?.selected?.length??0} asset(s) right now; the bot follows it automatically (one trade at a time, best signal wins)</label><label>Capital (USDT)${room()}</label><input id="c" type="number" min="1" step="0.01" inputmode="decimal" value="1000" style="width:100%">
-      <div class="mut" style="font-size:12px;margin-top:4px">Every entry commits the whole cash balance: the capital allocation is the risk budget. A uses a 2 ATR stop; B uses a 1.25–2 ATR regime stop and exits faster.</div>
+    if(act==='logout'){stopPrices();await fetch('/api/session',{method:'DELETE',credentials:'same-origin'});authed=false;booted=true;render()}
+    else if(act==='create')modal(`<h3 style="margin-top:0">New bot</h3><label>Name (optional)</label><input id="n" style="width:100%"><label>Trading universe — the dynamic filter selects ${universe?.selected?.length??0} asset(s) right now; the bot follows it automatically (one trade at a time, best signal wins)</label><label>Capital (USDT)${room()}</label><input id="c" type="number" min="1" step="0.01" inputmode="decimal" value="1000" style="width:100%">
+      <div class="mut" style="font-size:12px;margin-top:4px">Every entry commits the whole cash balance: the capital allocation is the risk budget. The initial stop is 2 ATR, trailed on 1h closes.</div>
       <div style="margin-top:14px;border-top:1px solid var(--line);padding-top:10px">
         <label style="display:flex;align-items:flex-start;gap:8px;cursor:pointer"><input id="be" type="checkbox" style="width:auto;margin-top:3px"><span><strong>Stop-to-breakeven</strong><br><span class="mut" style="font-size:12px">After +0.5R of unrealized profit (or 50% of the way to the take-profit when one is set), move both stops to net breakeven (+0.15 ATR) and let them trail up from there. Applies to an open trade too.</span></span></label>
         <label style="display:flex;align-items:flex-start;gap:8px;cursor:pointer;margin-top:10px"><input id="nt" type="checkbox" style="width:auto;margin-top:3px"><span><strong>Disable trailing</strong><br><span class="mut" style="font-size:12px">Lock the stop at its initial 2 ATR level instead of trailing it on 1h closes. If stop-to-breakeven is enabled, the stop still moves to the net-breakeven floor. Applies to an open trade too; a stop that already trailed stays where it is.</span></span></label>
@@ -371,28 +336,17 @@ document.addEventListener('click',async(e)=>{
         <input id="tp" type="range" min="0" max="200" step="0.5" value="0" style="width:100%">
         <div class="row" style="gap:6px"><input id="tpn" type="number" min="0" max="200" step="0.5" inputmode="decimal" value="0" style="width:96px" aria-label="Take-profit percent"><span class="mut">%</span><span class="mut" style="font-size:12px">Type a value for precise control.</span></div>
         <div class="mut" style="font-size:12px">Auto-exits when the position reaches this PnL. 0 = disabled. Base: current capital.</div>
-      </div>`,
-      ()=>api('POST','/bots',{name:dlg.querySelector('#n').value||undefined,strategy:dlg.querySelector('#st').value,capital:+dlg.querySelector('#c').value,takeProfitPct:+dlg.querySelector('#tp').value,breakeven:dlg.querySelector('#be').checked,noTrailing:dlg.querySelector('#nt').checked,noCooldown:dlg.querySelector('#nc').checked}),'Create',
-      ()=>{
-        wireTakeProfit(dlg, () => Math.max(0, +dlg.querySelector('#c').value||0));
-        // B presets: take the spike profits fast, allow immediate re-entry, no breakeven floor, keep the trail.
-        const apply=()=>{
-          if(dlg.querySelector('#st').value!=='B')return;
-          const tp=dlg.querySelector('#tp'),tpn=dlg.querySelector('#tpn');
-          tp.value='12';tpn.value='12';tp.dispatchEvent(new Event('input'));
-          dlg.querySelector('#nc').checked=true;
-          dlg.querySelector('#be').checked=false;
-          dlg.querySelector('#nt').checked=false;
-        };
-        dlg.querySelector('#st').onchange=apply;
-      });}
+      </div>
+      `,
+      ()=>api('POST','/bots',{name:dlg.querySelector('#n').value||undefined,capital:+dlg.querySelector('#c').value,takeProfitPct:+dlg.querySelector('#tp').value,breakeven:dlg.querySelector('#be').checked,noTrailing:dlg.querySelector('#nt').checked,noCooldown:dlg.querySelector('#nc').checked}),'Create',
+      ()=>{wireTakeProfit(dlg, () => Math.max(0, +dlg.querySelector('#c').value||0))});
     else if(act==='activate'){await api('POST','/bots/'+id+'/activate');refresh()}
     else if(act==='deactivate')modal(`<h3 style="margin-top:0">Deactivate ${esc(b.name)}</h3><label>When</label><select id="w" style="width:100%"><option value="after_exit">After the current trade exits${b.position?'':' (flat → immediate)'}</option><option value="now">Now (closes any open position at market)</option></select>`,
       ()=>api('POST','/bots/'+id+'/deactivate',{when:dlg.querySelector('#w').value}),'Deactivate');
     else if(act==='exit')modal(`<h3 style="margin-top:0">Exit ${esc(b.name)} now?</h3>
       <p class="mut">Sends a market sell for the open <strong>${esc(b.position?.symbol||'')}</strong> position${b.position?` (${fmt(b.position.qty,6)} @ ${fmt(b.position.entryFill,4)})`:''}, cancels its resting stop-loss and books the real fill. This cannot be undone.</p>`,
       ()=>api('POST','/bots/'+id+'/exit'),'Exit now');
-    else if(act==='edit')modal(`<h3 style="margin-top:0">Edit ${esc(b.name)}</h3><div class="mut" style="font-size:12px;margin-bottom:8px">Strategy: <strong>${esc(b.strategyName||SN[b.strategy]||b.strategy)} (${esc(b.strategy)})</strong> — fixed for the life of the bot; create a new bot to switch.</div><label>Name</label><input id="n" value="${esc(b.name)}" style="width:100%"><label>Capital base (USDT) — applied when flat; an increase must fit the unallocated capital${room()}</label><input id="c" type="number" min="1" step="0.01" inputmode="decimal" value="${b.initialCapital}" style="width:100%">
+    else if(act==='edit')modal(`<h3 style="margin-top:0">Edit ${esc(b.name)}</h3><label>Name</label><input id="n" value="${esc(b.name)}" style="width:100%"><label>Capital base (USDT) — applied when flat; an increase must fit the unallocated capital${room()}</label><input id="c" type="number" min="1" step="0.01" inputmode="decimal" value="${b.initialCapital}" style="width:100%">
       <div style="margin-top:14px;border-top:1px solid var(--line);padding-top:10px">
         <label style="display:flex;align-items:flex-start;gap:8px;cursor:pointer"><input id="be" type="checkbox" style="width:auto;margin-top:3px" ${b.breakeven?'checked':''}><span><strong>Stop-to-breakeven</strong><br><span class="mut" style="font-size:12px">After +0.5R of unrealized profit (or 50% of the way to the take-profit when one is set), move both stops to net breakeven (+0.15 ATR) and let them trail up from there. Applies to an open trade too.</span></span></label>
         <label style="display:flex;align-items:flex-start;gap:8px;cursor:pointer;margin-top:10px"><input id="nt" type="checkbox" style="width:auto;margin-top:3px" ${b.noTrailing?'checked':''}><span><strong>Disable trailing</strong><br><span class="mut" style="font-size:12px">Lock the stop at its initial 2 ATR level instead of trailing it on 1h closes. If stop-to-breakeven is enabled, the stop still moves to the net-breakeven floor. Applies to an open trade too; a stop that already trailed stays where it is.</span></span></label>
@@ -407,13 +361,14 @@ document.addEventListener('click',async(e)=>{
         <input id="tp" type="range" min="0" max="200" step="0.5" value="${Math.round((b.takeProfitPct||0)*2)/2}" style="width:100%">
         <div class="row" style="gap:6px"><input id="tpn" type="number" min="0" max="200" step="0.5" inputmode="decimal" value="${Math.round((b.takeProfitPct||0)*2)/2}" style="width:96px" aria-label="Take-profit percent"><span class="mut">%</span><span class="mut" style="font-size:12px">Type a value for precise control.</span></div>
         <div class="mut" style="font-size:12px">Auto-exits when the position reaches this PnL (applies to an open trade too). 0 = disabled. Base: <span id="tpbase">current cash</span>.</div>
-      </div>`,
+      </div>
+      `,
       ()=>{const body={name:dlg.querySelector('#n').value};const c=+dlg.querySelector('#c').value;if(c!==b.initialCapital)body.capital=c;body.breakeven=dlg.querySelector('#be').checked;body.noTrailing=dlg.querySelector('#nt').checked;body.noCooldown=dlg.querySelector('#nc').checked;body.takeProfitPct=+dlg.querySelector('#tp').value;return api('PATCH','/bots/'+id,body)},'Save',
-      ()=>wireTakeProfit(
+      ()=>{wireTakeProfit(
         dlg,
         () => b.position ? b.position.notional : Math.max(0, b.cash + (+dlg.querySelector('#c').value||0) - b.initialCapital),
         () => b.position ? 'entry capital' : 'current cash',
-      ));
+      )});
     else if(act==='delete')modal(`<h3 style="margin-top:0">Delete ${esc(b.name)}?</h3><p class="mut">All of its data (portfolio, logs, state) is removed permanently.</p><label>When</label><select id="w" style="width:100%"><option value="after_exit">After the current trade exits</option><option value="now">Now</option></select>`,
       ()=>api('DELETE','/bots/'+id+'?when='+dlg.querySelector('#w').value),'Delete');
     else if(act==='capital-refresh'){capital=await api('GET','/capital?fresh=1');render()}

@@ -3,11 +3,11 @@
 import { BARS_PER_DAY, BAR_MS, HOUR_MS } from './time'
 import type { Row, Series } from './features'
 import * as M from './messages'
-import { P, STATE_NAME } from './params'
+import { P } from './params'
 import { newDay } from './engine'
 import { barIndex } from './time'
-import { effectiveMinScore, effectiveMinScoreB } from './strategy'
 import { universeFunnel, universeRows } from './universe_store'
+import { strategies } from './strategies'
 import type { BotRow, BotState } from './types'
 
 interface Stat { symbol: string; chg: number; range: number; quoteVol: number; above: boolean | null }
@@ -54,17 +54,17 @@ export function buildDailySummary(bot: BotRow, st: BotState, rows: Map<string, R
   const flags: string[] = []
   if (st.pauseUntil != null) flags.push(`drawdown pause (${Math.max(0, st.pauseUntil - bar)} bars left)`)
   if (st.cooldown > 0) flags.push(`cooldown ${st.cooldown} bars`)
-  if (st.frozenUntil[bot.strategy] > bar) flags.push(`${M.strat(bot.strategy)} frozen`)
   const weekR = st.closedR.filter((x) => x.bar > bar - P.lossWindowBars).reduce((a, x) => a + x.r, 0)
   const lossWindowLabel = `${Number((P.lossWindowBars * BAR_MS / HOUR_MS).toFixed(1))}h` // rolling-loss window, in wall-clock hours
   const position = pos
     ? `holding ${pos.symbol} · ${M.strat(pos.strategy)} · ${M.fmt(pos.qty, 6)} @ ${M.px(pos.entryFill)} · ${M.sgn(((holdPx! - pos.entryFill) / pos.entryFill) * 100)}% · stop ${M.px(pos.stop)}`
-    : st.pending ? `${st.pending.kind} order queued for ${st.pending.symbol} (${M.strat(st.pending.strategy)})` : 'flat (scanning)'
+    : st.pending ? `${st.pending.kind} order queued for ${st.pending.symbol} (${M.strat(st.pending.strategy)})` : `flat${strategies().length ? '' : ' (no strategies registered)'}`
 
   const d = st.day
   const actions = d.lines.length ? d.lines.map((l) => `• ${l}`).join('\n') : '• no trades or signals today'
   const blockedTotal = Object.values(d.blocked).reduce((a, b) => a + b, 0)
   const blocked = blockedTotal ? Object.entries(d.blocked).sort((a, b) => b[1] - a[1]).map(([k, v]) => `${M.reasonText(k)} ${v}`).join(', ') : 'none'
+  const signals = Object.entries(d.signals).filter(([, n]) => n > 0).map(([id, n]) => `${M.strat(id)} ${n}`).join(', ') || 'none'
 
   // market stats over the assets the bot could see on the closing bar
   const stats: Stat[] = []
@@ -76,11 +76,11 @@ export function buildDailySummary(bot: BotRow, st: BotState, rows: Map<string, R
     const by = [...stats].sort((a, b) => b.chg - a.chg)
     const avg = stats.reduce((a, s) => a + s.chg, 0) / stats.length
     const above = stats.filter((s) => s.above !== null)
-    const anchor = stats.find((s) => s.symbol === P.regimeAnchor)
+    const anchor = stats.find((s) => s.symbol === P.anchorSymbol)
     const line = (s: Stat) => `${s.symbol.replace(/USDT$/, '')} ${M.sgn(s.chg)}% (range ${M.fmt(s.range, 1)}%)`
     const lines = [`• ${stats.length} assets · average ${M.sgn(avg)}% · 24h volume ${compactUsd(stats.reduce((a, s) => a + s.quoteVol, 0))} USDT`]
     if (above.length) lines.push(`• breadth: ${M.fmt((above.filter((s) => s.above).length / above.length) * 100, 0)}% above EMA200`)
-    if (anchor) lines.push(`• ${line(anchor)} (regime anchor)`)
+    if (anchor) lines.push(`• ${line(anchor)} (reference)`)
     lines.push(`• top: ${by.slice(0, 3).map(line).join(' · ')}`)
     if (by.length > 3) lines.push(`• bottom: ${by.slice(-3).reverse().map(line).join(' · ')}`)
     market = lines.join('\n')
@@ -92,13 +92,13 @@ export function buildDailySummary(bot: BotRow, st: BotState, rows: Map<string, R
     '',
     `Status: ${bot.status} · ${position}`,
     `Equity ${M.fmt(equity)} USDT · P/L ${M.sgn(pnl)} (${M.sgn((pnl / bot.initial_capital) * 100)}%) · cash ${M.fmt(bot.cash)}`,
-    `Regime ${STATE_NAME[st.regime.state]} (min score ${M.fmt(bot.strategy === 'B' ? effectiveMinScoreB(st.regime.state, 'R') : effectiveMinScore(st.regime.state, bot.assets.length))}) · ${lossWindowLabel} R ${M.sgn(weekR)}`,
+    `Rolling ${lossWindowLabel} R ${M.sgn(weekR)}`,
     flags.length ? `Protections: ${flags.join(', ')}` : 'Protections: none active',
     bot.pending_action.length ? `Scheduled: ${bot.pending_action.map((a) => a.type.replace('_', ' ')).join(', ')} after exit` : '',
     '',
     `Today: ${d.trades} closed trade(s), ${M.sgn(d.pnl)} USDT`,
     actions,
-    `Signals ${bot.strategy}: ${d.signals[bot.strategy]} · blocked: ${blocked}`,
+    `Signals: ${signals} · blocked: ${blocked}`,
     '',
     'Universe filter',
     universeSummary(),

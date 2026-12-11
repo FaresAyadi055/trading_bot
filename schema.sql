@@ -1,4 +1,4 @@
--- LOCKED DATABASE SCHEMA (version 16) -- bun:sqlite
+-- LOCKED DATABASE SCHEMA (version 17) -- bun:sqlite
 -- Applied idempotently at startup (src/schema.ts). Do not change without a migration (src/migrate.ts).
 -- v1 -> v2 (strategy rewrite: Donchian + VCEB spec, any Binance USDT asset):
 --   + bot_state       one account/position/regime state row per bot (replaces bot_asset_state)
@@ -41,9 +41,11 @@
 -- v14 -> v15 (optional disable trailing):
 --   + bots.no_trailing  1 = keep the stop at its initial level (no trail / kill-switch tighten);
 --                       the stop-to-breakeven floor still applies when bots.breakeven is on
--- v15 -> v16 (per-bot strategy):
---   + bots.strategy  'A' | 'B'; existing bots are Donchian (A). B is Bollinger rebound/expansion and is
---                    only offered in MODE=test for now.
+-- v15 -> v16 (optional score tolerance):  + bots.score_tolerance_pct  (removed again in v17)
+-- v16 -> v17 (modular strategies, no built-in strategy):
+--   - bots.score_tolerance_pct   the score gate belonged to the retired built-in strategy
+--   - bot_state registry/degradation fields (regime, frozenUntil, rHistory) are stripped; pending ENTRY orders are
+--     dropped because no strategy is registered. Open positions keep their stops and are managed normally.
 -- Scaling tables: bots, bot_state (1 row / bot), transactions, events (capped per bot).
 -- Every bot-owned table references bots(id) ON DELETE CASCADE, so deleting a bot removes its footprint.
 -- Exception: notifications is a transient outbox (rows are deleted once delivered or after 24h).
@@ -78,7 +80,6 @@ CREATE TABLE IF NOT EXISTS symbol_features (
 CREATE TABLE IF NOT EXISTS bots (
   id              TEXT PRIMARY KEY,
   name            TEXT    NOT NULL,
-  strategy        TEXT    NOT NULL DEFAULT 'A' CHECK (strategy IN ('A','B')), -- A = Donchian, B = Bollinger
   assets          TEXT    NOT NULL,     -- JSON array of symbols: the dynamic universe snapshot (plus a held symbol)
   initial_capital REAL    NOT NULL,     -- USDT capital base (changed by capital updates)
   cash            REAL    NOT NULL,     -- free USDT
@@ -92,8 +93,8 @@ CREATE TABLE IF NOT EXISTS bots (
   updated_at      INTEGER NOT NULL
 ) WITHOUT ROWID;
 
--- Everything a bot must remember between bars (position, pending order, regime, cooldown, pause,
--- degradation, rolling R, daily-summary accumulator, alert de-duplication). Rewritten atomically per bar.
+-- Everything a bot must remember between bars (position, pending order, cooldown, pause,
+-- rolling R, daily-summary accumulator, alert de-duplication). Rewritten atomically per bar.
 CREATE TABLE IF NOT EXISTS bot_state (
   bot_id             TEXT PRIMARY KEY REFERENCES bots(id) ON DELETE CASCADE,
   last_processed_bar INTEGER,           -- open_time of the last evaluated closed candle
@@ -108,7 +109,7 @@ CREATE TABLE IF NOT EXISTS transactions (
   bar_time    INTEGER,
   symbol      TEXT,
   action      TEXT    NOT NULL CHECK (action IN ('BUY','SELL','CAPITAL')),
-  strategy    TEXT,                     -- 'A' (Donchian) | 'B' (Bollinger)
+  strategy    TEXT,                     -- strategy id (see src/strategies) or NULL
   price       REAL,
   qty         REAL,
   notional    REAL,
@@ -141,7 +142,7 @@ CREATE TABLE IF NOT EXISTS notifications (
   ts       INTEGER NOT NULL,
   bot_id   TEXT,                        -- informational only (no FK: a delivered-later SELL may outlive its bot)
   kind     TEXT    NOT NULL,            -- buy|sell|entry_queued|exit_queued|tighten|blocked|daily|lifecycle|api_error
-  strategy TEXT,                        -- 'A' | 'B' | NULL
+  strategy TEXT,                        -- strategy id (see src/strategies) | NULL
   text     TEXT    NOT NULL
 );
 
@@ -176,4 +177,4 @@ CREATE TABLE IF NOT EXISTS paper_orders (
   created_at INTEGER NOT NULL
 ) WITHOUT ROWID;
 
-INSERT OR IGNORE INTO meta (key, value) VALUES ('schema_version', '16');
+INSERT OR IGNORE INTO meta (key, value) VALUES ('schema_version', '17');

@@ -5,7 +5,7 @@ import { newBotState, newDay } from './engine'
 import { barIndex } from './time'
 import type { BotState, Position } from './types'
 
-export const SCHEMA_VERSION = 16
+export const SCHEMA_VERSION = 17
 
 export function migrate(db: Database, from: number): void {
   if (from < 2) v1ToV2(db)
@@ -23,6 +23,7 @@ export function migrate(db: Database, from: number): void {
   if (from < 14) v13ToV14(db)
   if (from < 15) v14ToV15(db)
   if (from < 16) v15ToV16(db)
+  if (from < 17) v16ToV17(db)
   db.query("INSERT INTO meta(key,value) VALUES('schema_version',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value").run(String(SCHEMA_VERSION))
 }
 
@@ -41,18 +42,12 @@ function v1ToV2(db: Database) {
           if (r.last_processed_bar != null) last = Math.max(last ?? 0, r.last_processed_bar)
           st.cooldown = Math.max(st.cooldown, o.cooldownLeft ?? 0)
           st.consecutiveLosses = Math.max(st.consecutiveLosses, o.consecutiveLosses ?? 0)
-          // Only Donchian (A) survives the rewrite; VCEB (C) history is discarded.
-          const k = 'A' as const
-          if (o.degradation?.[k] != null) st.frozenUntil[k] = Math.max(st.frozenUntil[k], o.degradation[k])
-          st.rHistory[k].push(...(o.recentTradeR?.[k] ?? []))
-          st.rHistory[k] = st.rHistory[k].slice(-12)
           st.closedR.push(...(o.rollingWindowR ?? []))
           for (const [k, v] of Object.entries(o.tradeCounters ?? {})) st.counters[k] = (st.counters[k] ?? 0) + (v as number)
           const p = o.position
           if (p) {
             const pos: Position = {
-              symbol: r.symbol, strategy: 'A', entryTs: p.entryTime, entryFill: p.entryFill, qty: p.qty,
-              notional: p.qty * p.entryFill + (p.entryFee ?? 0), initialStop: p.initialStop, stop: p.stop, hardStop: p.hardStop,
+              symbol: r.symbol, strategy: 'A', entryTs: p.entryTime, entryFill: p.entryFill, qty: p.qty,              notional: p.qty * p.entryFill + (p.entryFee ?? 0), initialStop: p.initialStop, stop: p.stop, hardStop: p.hardStop,
               restingStop: p.hardStop ?? p.stop, stopOrderId: null, highestClose: p.highestClose, highestHigh: p.highestHigh,
               ratcheted: p.stop > p.initialStop, barsHeld: p.barsHeld, riskUsdt: p.initialRiskCash,
               maxUnrealizedR: 0, slip: 0.001,
@@ -247,11 +242,37 @@ function v14ToV15(db: Database) {
 }
 
 /**
- * v16 (per-bot strategy): every existing bot keeps running Donchian (A). B's extra state fields
- * (`frozenUntil.B`, `rHistory.B`, `day.signals.B`) are filled by `normalizeState()` on read, so no bot_state
- * rewrite is needed here.
+ * v16 (optional score tolerance): per-bot grace in percentage points below the regime minimum score. The
+ * engine subtracts `score_tolerance_pct / 100` from the effective minimum (never below 0), so a value of 5
+ * lets a 0.55 signal enter in NEUTRAL (0.60). Existing bots keep the strict gate (NULL = off).
  */
 function v15ToV16(db: Database) {
-  const has = db.query("SELECT 1 FROM pragma_table_info('bots') WHERE name='strategy'").get()
-  if (!has) db.exec("ALTER TABLE bots ADD COLUMN strategy TEXT NOT NULL DEFAULT 'A'")
+  const has = db.query("SELECT 1 FROM pragma_table_info('bots') WHERE name='score_tolerance_pct'").get()
+  if (!has) db.exec('ALTER TABLE bots ADD COLUMN score_tolerance_pct REAL')
+}
+
+/**
+ * v17 (modular strategies): the built-in Donchian strategy and its filters are removed. The score-tolerance column
+ * and the strategy-specific state (regime, degradation history, per-strategy signal counters) are dropped; unfilled
+ * ENTRY orders are dropped because no strategy is registered. Open positions survive and are still managed by the
+ * shared stop-loss / take-profit engine. Cached features are cleared because the feature shape changed.
+ */
+function v16ToV17(db: Database) {
+  db.transaction(() => {
+    const has = db.query("SELECT 1 FROM pragma_table_info('bots') WHERE name='score_tolerance_pct'").get()
+    if (has) db.exec('ALTER TABLE bots DROP COLUMN score_tolerance_pct')
+    const states = db.query('SELECT bot_id, state FROM bot_state').all() as { bot_id: string; state: string }[]
+    for (const s of states) {
+      try {
+        const st = JSON.parse(s.state)
+        delete st.regime
+        delete st.frozenUntil
+        delete st.rHistory
+        if (st.pending?.kind === 'entry') st.pending = null
+        if (st.day) st.day.signals = {}
+        db.query('UPDATE bot_state SET state=? WHERE bot_id=?').run(JSON.stringify(st), s.bot_id)
+      } catch { /* malformed: leave it to the operator */ }
+    }
+    db.exec('DELETE FROM symbol_features')
+  })()
 }

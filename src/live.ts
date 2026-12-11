@@ -13,6 +13,7 @@ import { barIndex, barOpen, BAR_MS, LIVE_BAR_MAX_AGE_MS } from './time'
 import { tx } from './db'
 import { config } from './config'
 import { applyLiveEntry, closePosition, rejectEntry, sizeEntry, takeProfitPrice } from './engine'
+import type { BlockReason } from './strategies/types'
 import { applyPending, getBot, listBots, loadState, need, saveBot, saveState, writeFx } from './bots'
 import { fetchBalances, ledger, snapshot } from './capital'
 import { getExchange, baseAsset, ExchangeError, type Fill, type OrderState } from './exchange'
@@ -235,7 +236,7 @@ async function buyIn(botId: string, now: number) {
   const first = loadState(botId)
   const pend = first.st.pending!
   const t = barOpen(now)
-  const drop = (reason: string, why: string) => {
+  const drop = (reason: BlockReason, why: string) => {
     const bot = getBot(botId)
     if (!bot) return
     const { st, last } = loadState(botId)

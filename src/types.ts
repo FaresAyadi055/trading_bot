@@ -1,14 +1,12 @@
-import type { BMode, Strat } from './params'
-export type { BMode, Strat }
+/** Stable strategy id, e.g. "my-strategy" (see src/strategies). */
+export type StrategyId = string
 /** Any Binance spot USDT pair, e.g. "BTCUSDT", "PEPEUSDT". */
 export type Symbol = string
 export interface Candle { t: number; o: number; h: number; l: number; c: number; v: number }
 
 export interface Position {
   symbol: Symbol
-  strategy: Strat
-  /** Strategy B only: which entry mode opened the trade (drives stops / trail / time stop). */
-  mode?: BMode
+  strategy: StrategyId
   entryTs: number          // open time of the bar the order filled on
   entryFill: number
   qty: number
@@ -31,21 +29,17 @@ export interface Position {
 export interface PendingOrder {
   kind: 'entry' | 'exit'
   symbol: Symbol
-  strategy: Strat
-  /** Strategy B only: entry mode frozen at the signal bar. */
-  mode?: BMode
+  strategy: StrategyId
   queuedBar: number        // absolute bar index of the decision bar
   // entry only (frozen at the signal bar)
   score?: number; atr?: number; stopAtr?: number; slip?: number
 }
 
-export interface RegimeRec { state: 0 | 1 | 2; pending: number | null; count: number }
-
 /** Per-day (BARS_PER_DAY bars) accumulator, flushed into the Telegram daily summary and then reset. */
 export interface DayLog {
   startBar: number                         // absolute bar index of the first bar of the accumulation
   lines: string[]                          // human-readable actions (capped)
-  signals: { A: number; B: number }
+  signals: Record<string, number>          // strategy id -> signal count
   blocked: Record<string, number>          // reason -> count of blocked signals
   trades: number; pnl: number
 }
@@ -58,10 +52,7 @@ export interface BotState {
   pauseUntil: number | null                // bar index; entries blocked while set
   cooldown: number
   consecutiveLosses: number
-  frozenUntil: { A: number; B: number }    // bar index until which the strategy is degraded
-  rHistory: { A: number[]; B: number[] }   // last `degradeWindow` R
   closedR: { bar: number; r: number }[]    // trades closed within the rolling loss window
-  regime: RegimeRec
   counters: Record<string, number>
   day: DayLog
   blockNotified: Record<string, number>    // `${symbol}:${strat}:${reason}` -> bar index (alert de-duplication)
@@ -72,14 +63,12 @@ export interface BotState {
 export interface BotRow {
   id: string
   name: string
-  /** Which strategy this bot runs: A = Donchian, B = Bollinger rebound/expansion (test mode only). */
-  strategy: Strat
   assets: Symbol[]                          // snapshot of the dynamic universe (plus a held symbol)
   initial_capital: number
   cash: number
   /** Optional take-profit threshold as a percentage of the entry capital (e.g. 20 = +20%); null/0 = off. */
   tp_pct: number | null
-  /** Optional: once maxUnrealizedR reaches P.A.breakeven.atR, floor both stops at net breakeven + the ATR buffer. */
+  /** Optional: once maxUnrealizedR reaches P.risk.breakeven.atR, floor both stops at net breakeven + the ATR buffer. */
   breakeven: boolean
   /** 1 = keep the stop at its initial level instead of trailing it; the breakeven floor still applies. */
   no_trailing: boolean

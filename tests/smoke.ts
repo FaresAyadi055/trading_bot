@@ -66,7 +66,7 @@ ok('invalid universe max -> 400', (await call('PUT', '/api/universe/config', { m
 await Bun.sleep(1500)
 let st = (await call('GET', '/api/status')).j
 ok('only the universe symbols were pulled', [...new Set(asks)].sort().join() === 'DOGEUSDT,PEPEUSDT')
-ok('status lists pulled symbols', st.symbolsPulled.join() === 'DOGEUSDT,PEPEUSDT' && st.strategy.includes('Donchian'))
+ok('status lists pulled symbols', st.symbolsPulled.join() === 'DOGEUSDT,PEPEUSDT' && Object.keys(st.strategies).length === 0)
 ok('market features exist only for pulled symbols', (await call('GET', '/api/market')).j.map((m: any) => m.symbol).sort().join() === 'DOGEUSDT,PEPEUSDT')
 ok('capital (flat)', (await call('PATCH', `/api/bots/${c.j.id}`, { capital: 2000 })).j.cash === 2000)
 ok('deactivate now', (await call('POST', `/api/bots/${c.j.id}/deactivate`, { when: 'now' })).j.status === 'inactive')

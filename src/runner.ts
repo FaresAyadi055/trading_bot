@@ -3,7 +3,6 @@ import { BAR_GRACE_MS, BAR_LABEL, BAR_MS, LIVE_BAR_MAX_AGE_MS, WINDOW, barIndex,
 import { buildSeries, latestMarket, rowAt, type Row, type Series } from './features'
 import { newDay, stepBot } from './engine'
 import { rt } from './runtime'
-import { config } from './config'
 import { applyPending, gcMarketData, getBot, listBots, loadState, neededSymbols, saveBot, saveState, trackSet, writeFx } from './bots'
 import { buildDailySummary } from './summary'
 import { P } from './params'
@@ -79,7 +78,7 @@ export function processBot(botId: string, getSeries: SeriesGetter, now = Date.no
     for (const sym of track) { const S = getSeries(sym); const i = S?.idx.get(next); if (S && i !== undefined) rows.set(sym, rowAt(sym, S, i)) }
     const fx = newFx()
     const fresh = next >= lastClosedBar(now) - BAR_MS // replayed history never raises alerts, only trades are reported
-    stepBot(bot, st, rows, next, fx, { now, fresh, live: rt.live, allowLowScore: config.mode === 'test' })
+    stepBot(bot, st, rows, next, fx, { now, fresh, live: rt.live })
     if (isDayEndBar(next)) {
       const text = buildDailySummary(bot, st, rows, getSeries, next, lastClose)
       if (fresh) fx.notes.push({ kind: 'daily', text })

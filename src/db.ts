@@ -4,8 +4,6 @@ import { dirname, resolve } from 'node:path'
 import { config } from './config'
 import { ensureSchema } from './schema'
 
-if (config.dual) throw new Error('MODE=dual is a supervisor: start it with `bun run start` (src/main.ts). The engines run as MODE=live / MODE=test child processes.')
-
 /**
  * Paper mode works on its own copy of the live database so simulated trades never touch the real books.
  * The copy is made once (first boot, or after `TEST_DB_RESET=1`) with `VACUUM INTO`, which is consistent even

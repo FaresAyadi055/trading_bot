@@ -1,7 +1,7 @@
 openapi: 3.0.3
 info:
   title: Trading bot API
-  version: 6.0.0
+  version: 7.0.0
   description: |
     Binance spot trading bot manager (1h strategy candles; 1h ATR trailing stop). `MODE=live` trades real funds through the Binance
     spot API. `MODE=test` is **paper trading**: real mainnet prices, simulated fills, fake USDT and a separate
@@ -11,17 +11,13 @@ info:
     creating a bot, raising its capital or activating it is refused with `409 over_allocation` / `capital_shortfall`
     when it does not fit, and with `503 binance_unavailable` when the balance cannot be read (fail closed).
     There is no catch-up replay: after an outage the missed bars are skipped.
-    Strategy: a single Donchian-40 / EMA200 breakout, one position slot per bot. Assets are **not** chosen by the user:
-    a database-backed dynamic universe filter selects them and every bot follows it.
+    Strategy: pluggable modules under `src/strategies` (one position slot per bot). This build registers none, so
+    bots only manage open positions (stop-loss / trail / take-profit) and never queue new entries. Assets are **not**
+    chosen by the user: a database-backed dynamic universe filter selects them and every bot follows it.
     All `/api/*` endpoints except `/api/session` require `Authorization: Bearer <ACCESS_TOKEN>` (or `x-access-token`).
     Actions that must not interrupt a trade accept `when=after_exit` (default): they are stored in the
     bot's `pendingActions` and applied as soon as the bot is flat. `when=now` closes any open
     position at market (exit reason `MANUAL`) and applies the action immediately.
-    **`MODE=dual`** runs a live and a paper engine side by side behind one supervisor. Every path below is then
-    served under an engine prefix: `/api/live/bots`, `/api/test/bots`, ... (the prefix is stripped before the engine
-    handles the call). An unprefixed call (other than `/api/session` and `/api/mode`) is refused with `400 mode_required`.
-    The paper engine takes its universe from the live database, so `PUT /api/test/universe/config` answers
-    `409 universe_is_shared`; `POST /api/test/universe/refresh` re-copies the live snapshot.
 servers:
   - url: http://localhost:3000
 security:
@@ -31,7 +27,7 @@ components:
     bearer: { type: http, scheme: bearer }
   schemas:
     Symbol: { type: string, pattern: '^[A-Z0-9]{2,20}USDT$', example: SOLUSDT, description: A Binance spot USDT pair in TRADING status }
-    Strategy: { type: string, enum: [A, B], description: 'A = Donchian-40 / EMA200; B = Bollinger rebound/expansion (test mode only)' }
+    Strategy: { type: string, description: 'Registered strategy id (see src/strategies); the shipped build registers none, so no new entries are queued' }
     When: { type: string, enum: [now, after_exit], default: after_exit }
     Error:
       type: object
@@ -50,8 +46,7 @@ components:
       properties:
         symbol: { type: string }
         strategy: { $ref: '#/components/schemas/Strategy' }
-        strategyName: { type: string, enum: [Donchian, Bollinger] }
-        mode: { type: string, enum: [R, E], description: 'strategy B only: R = lower-band washout reclaim, E = upper-band break/expansion' }
+        strategyName: { type: string, description: 'display name of the strategy, or the id when it is no longer registered' }
         entryFill: { type: number }
         qty: { type: number }
         notional: { type: number }
@@ -70,8 +65,6 @@ components:
       properties:
         id: { type: string }
         name: { type: string }
-        strategy: { $ref: '#/components/schemas/Strategy' }
-        strategyName: { type: string, enum: [Donchian, Bollinger] }
         assets: { type: array, items: { $ref: '#/components/schemas/Symbol' }, description: snapshot of the global selected universe plus any held/pending symbol }
         status: { type: string, enum: [active, inactive] }
         takeProfitPct: { type: number, nullable: true, description: 'optional auto-exit threshold as a percentage of entry capital (e.g. 20 = +20%); null/0 = disabled' }
@@ -87,7 +80,7 @@ components:
         realizedPnl: { type: number }
         closedTrades: { type: integer }
         position: { allOf: [{ $ref: '#/components/schemas/Position' }], nullable: true }
-        pendingOrder: { type: object, nullable: true, description: 'Queued order: kind entry|exit, symbol, strategy, queuedBar (and score/atr for entries)' }
+        pendingOrder: { type: object, nullable: true, description: 'Queued order: kind entry|exit, symbol, strategy, strategyName, queuedBar (and score/atr for entries)' }
         pendingActions: { type: array, items: { $ref: '#/components/schemas/PendingAction' } }
         lastProcessedBar: { type: integer, nullable: true }
         tracking:
@@ -98,10 +91,8 @@ components:
             paused: { type: array, items: { type: string } }
         account:
           type: object
-          description: Per-bot regime and protections (BOT_SPEC §8, §9.4)
+          description: Per-bot account protections
           properties:
-            regime: { type: string, enum: [BULL, NEUTRAL, BEAR] }
-            minScore: { type: number, description: effective minimum score from the regime table }
             cooldownLeft: { type: integer }
             paused: { type: boolean }
             pauseUntilBar: { type: integer, nullable: true }
@@ -109,8 +100,7 @@ components:
             peak: { type: number }
             drawdownPct: { type: number }
             weekR: { type: number }
-            frozen: { type: object, properties: { A: { type: boolean } } }
-        counters: { type: object, additionalProperties: { type: number }, description: 'executedA, trades, exit_*, blocked_<reason>, ...' }
+        counters: { type: object, additionalProperties: { type: number }, description: 'executed, trades, exit_*, blocked_<reason>, ...' }
         createdAt: { type: integer }
         updatedAt: { type: integer }
     CapitalSnapshot:
@@ -162,7 +152,7 @@ components:
         bar_time: { type: integer, nullable: true }
         symbol: { type: string, nullable: true }
         action: { type: string, enum: [BUY, SELL, CAPITAL] }
-        strategy: { type: string, nullable: true, description: 'A (Donchian) | B (Bollinger)' }
+        strategy: { type: string, nullable: true, description: 'strategy id (see src/strategies)' }
         price: { type: number, nullable: true }
         qty: { type: number, nullable: true }
         notional: { type: number, nullable: true }
@@ -233,12 +223,6 @@ paths:
         '200':
           description: Logged out
           content: { application/json: { schema: { type: object, properties: { ok: { type: boolean } } } } }
-  /api/mode:
-    get:
-      summary: Which engine(s) this server runs
-      description: In `MODE=live` / `MODE=test` returns `{dual:false, mode}`. In `MODE=dual` returns `{dual:true, default, views:{live,test}}` with each engine's health (`up`, `pid`, `since`, `restarts`).
-      responses:
-        '200': { description: OK }
   /api/status:
     get:
       summary: Service status (worker state, candle windows, schema/strategy versions, which symbols are pulled)
@@ -248,7 +232,8 @@ paths:
         market-data REST host) and `binanceWs` (Binance stream base used by the dashboard and the 1s price feed),
         `feed` (the 1s kline websocket: subscribed `symbols` while a position is open, `health`), `universe`
         (selection size, max, candidates, last refresh, scan progress, last error)
-        and `strategy` (Donchian version). Live-version fields: `mode` (`live`|`test`), `exchange` (execution backend),
+        `strategy` (build tag) and `strategies` (registered strategy ids → display names; empty when none is registered).
+        Live-version fields: `mode` (`live`|`test`), `exchange` (execution backend),
         `executionBase`, `auth` and `secure`. `tunnel` (when `TUNNEL=true`) reports the cloudflared supervisor:
         `state` (`starting`|`up`|`down`|`stopped`), the current public `url`, `restarts` and `lastExitCode`. There is no
         connectivity heartbeat: Telegram alerts are emitted only for failed functional API requests, rejected orders,
@@ -339,7 +324,7 @@ paths:
         '401': { $ref: '#/components/responses/Unauthorized' }
   /api/market:
     get:
-      summary: Latest computed market features per pulled symbol (one overwritten row per symbol; includes dataOk, signalA)
+      summary: Latest computed market features per pulled symbol (one overwritten row per symbol; includes dataOk and the generic indicators)
       responses:
         '200': { description: Features, content: { application/json: { schema: { type: array, items: { type: object } } } } }
         '401': { $ref: '#/components/responses/Unauthorized' }
@@ -363,7 +348,6 @@ paths:
               required: [capital]
               properties:
                 name: { type: string, maxLength: 60 }
-                strategy: { $ref: '#/components/schemas/Strategy' }
                 capital: { type: number, exclusiveMinimum: 0, description: 'USDT allocation; it is the risk budget and every entry commits the whole cash balance' }
                 active: { type: boolean, default: true }
                 takeProfitPct: { type: number, minimum: 0, maximum: 200, description: 'optional auto-exit when the position reaches this PnL (% of entry capital); 0 = disabled' }
@@ -467,7 +451,7 @@ paths:
         '404': { $ref: '#/components/responses/NotFound' }
   /api/bots/{id}/events:
     get:
-      summary: Lifecycle, signal, regime and blocked-trade events (newest 200)
+      summary: Lifecycle, signal and blocked-trade events (newest 200)
       parameters: [{ name: id, in: path, required: true, schema: { type: string } }]
       responses:
         '200': { description: Events, content: { application/json: { schema: { type: array, items: { type: object } } } } }

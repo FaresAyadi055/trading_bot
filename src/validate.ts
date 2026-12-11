@@ -37,20 +37,12 @@ function takeProfitPct(v: unknown, issues: Issue[], path = 'takeProfitPct'): num
   return v
 }
 
-export const STRATEGIES = ['A', 'B'] as const
-export type StrategyInput = (typeof STRATEGIES)[number]
-function strategy(v: unknown, issues: Issue[]): StrategyInput | undefined {
-  if (!STRATEGIES.includes(v as StrategyInput)) { issues.push({ path: 'strategy', message: 'must be "A" or "B"' }); return }
-  return v as StrategyInput
-}
-
-export interface CreateInput { name?: string; strategy?: StrategyInput; capital: number; active?: boolean; takeProfitPct?: number; breakeven?: boolean; noTrailing?: boolean; noCooldown?: boolean }
+export interface CreateInput { name?: string; capital: number; active?: boolean; takeProfitPct?: number; breakeven?: boolean; noTrailing?: boolean; noCooldown?: boolean }
 export function parseCreate(b: unknown): CreateInput {
   const issues: Issue[] = []
   if (!isObj(b)) return invalid([{ path: '', message: 'body must be a JSON object' }])
   const out: Partial<CreateInput> = {}
   if (b.name !== undefined) out.name = name(b.name, issues)
-  if (b.strategy !== undefined) out.strategy = strategy(b.strategy, issues)
   if (b.capital === undefined) issues.push({ path: 'capital', message: 'required' }); else out.capital = capital(b.capital, issues)
   if (b.active !== undefined) { if (typeof b.active !== 'boolean') issues.push({ path: 'active', message: 'must be a boolean' }); else out.active = b.active }
   if (b.breakeven !== undefined) { if (typeof b.breakeven !== 'boolean') issues.push({ path: 'breakeven', message: 'must be a boolean' }); else out.breakeven = b.breakeven }

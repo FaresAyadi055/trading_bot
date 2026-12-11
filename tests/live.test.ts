@@ -1,4 +1,4 @@
-import { test, expect, beforeAll, beforeEach, afterAll } from 'bun:test'
+import { test, expect, beforeAll, beforeEach, afterEach, afterAll } from 'bun:test'
 process.env.DB_PATH = ':memory:'
 process.env.MODE = 'test'
 process.env.NO_WORKER = '1'
@@ -10,6 +10,8 @@ import { BAR_MS } from '../src/time'
 const BAR = BAR_MS
 let m: any
 let ex: any
+/** Test-only strategy: entries are only queued/scanned while it is registered. */
+const testStrategy = { id: 'A', name: 'Test strategy', evaluate: ({ row }: any) => (row.dataOk ? { score: 1 } : null) }
 beforeAll(async () => {
   const exch = await import('../src/exchange')
   const { MockExchange } = await import('./mock_exchange')
@@ -18,17 +20,21 @@ beforeAll(async () => {
   m = {
     bots: await import('../src/bots'), live: await import('../src/live'), cap: await import('../src/capital'), rt: (await import('../src/runtime')).rt,
     db: (await import('../src/db')).db, runner: await import('../src/runner'), engine: await import('../src/engine'),
-    time: await import('../src/time'),
+    time: await import('../src/time'), strategies: await import('../src/strategies'),
   }
   m.rt.live = true // live execution + capital enforcement (index.ts does this at boot)
 })
+let offTestStrategy: () => void = () => {}
 beforeEach(() => {
   m.db.query('DELETE FROM bots').run()
   m.db.query('DELETE FROM notifications').run()
   ex.free = { USDT: 1000 }; ex.locked = {}; ex.calls = []; ex.failNext = []; ex.stops.clear()
   ex.price = { BTCUSDT: 100, ETHUSDT: 50 }
   m.cap.resetCapitalCache()
+  // Registered for the duration of each test: state normalization keeps pending entries of live strategies.
+  offTestStrategy = m.strategies.registerStrategy(testStrategy)
 })
+afterEach(() => offTestStrategy())
 
 const create = async (capital: number, assets = ['BTCUSDT']) => {
   const b = m.bots.createBot({ name: 't', capital }, await m.cap.fetchFree())
@@ -79,13 +85,6 @@ test('capital: drift (account lost USDT) is reported and blocks growth / activat
   await expect(create(1)).rejects.toMatchObject({ status: 409 })
   m.bots.deactivate(a.id, 'now')
   expect(() => m.bots.activate(a.id, 500)).toThrow(/capital_shortfall/)
-})
-
-test('paper mode: a strategy B bot can be created while the execution path is enabled', async () => {
-  // Regression: `rt.live` is true in paper mode too (execution/capital enforcement), so it must not gate B.
-  const b = m.bots.createBot({ name: 'b', capital: 100, strategy: 'B' }, await m.cap.fetchFree())
-  expect(b.strategy).toBe('B')
-  expect(m.bots.botView(b).strategy).toBe('B')
 })
 
 test('live entry: pending entry is bought for real, fill is booked with order ref, cash and exchange agree', async () => {

@@ -1,7 +1,7 @@
 // @ts-nocheck
 // LEGACY: the Python reference under this directory implements the retired A+C strategy (Donchian + VCEB).
-// The bot is Donchian-only now, so this harness is kept for history but no longer runs.
-console.log('parity: the Python reference implements the retired A+C strategy; nothing to compare (Donchian-only build).')
+// Strategies are pluggable modules now (none registered), so this harness is kept for history but no longer runs.
+console.log('parity: the Python reference implements the retired A+C strategy; nothing to compare (modular build).')
 process.exit(0)
 // Parity check: the TypeScript engine vs the Python reference of BOT_SPEC §12, trade for trade.
 // Needs python3 + pandas + numpy.  Run: bun run parity
@@ -35,7 +35,7 @@ for (const s of SYMS) {
 const start = Math.max(...[...series.values()].map((S) => S.t[0]!)), end = Math.min(...[...series.values()].map((S) => S.t[S.t.length - 1]!))
 const times = [...new Set([...series.values()].flatMap((S) => S.t))].filter((t) => t >= start && t <= end).sort((a, b) => a - b)
 
-const bot: BotRow = { id: 'p', name: 'parity', assets: SYMS, initial_capital: 10_000, cash: 10_000, tp_pct: null, breakeven: false, status: 'active', pending_action: [], created_at: 0, updated_at: 0 }
+const bot: BotRow = { id: 'p', name: 'parity', assets: SYMS, initial_capital: 10_000, cash: 10_000, tp_pct: null, score_tolerance_pct: null, breakeven: false, no_trailing: false, no_cooldown: false, status: 'active', pending_action: [], created_at: 0, updated_at: 0 }
 const st = newBotState(10_000)
 const sells: any[] = [], buys: any[] = []
 for (const t of times) {

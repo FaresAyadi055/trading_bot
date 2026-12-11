@@ -175,7 +175,7 @@ async function awaitBar(expect: number, deadlineMs = 120_000): Promise<boolean> 
   const deadline = Date.now() + deadlineMs
   for (;;) {
     try {
-      const c = await klines(P.regimeAnchor, null, 2)
+      const c = await klines(P.anchorSymbol, null, 2)
       const last = c.length ? c[c.length - 1]!.t : 0
       if (last >= expect) return true
     } catch { /* retry until the deadline */ }

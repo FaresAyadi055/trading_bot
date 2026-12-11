@@ -1,16 +1,16 @@
 # Lightweight Binance spot trading bot (live version)
 
-Trades **Donchian-40 / EMA200** breakouts ([`bot/BOT_SPEC.md`](bot/BOT_SPEC.md)) and, in paper mode, **Bollinger
-rebound/expansion** setups ([`bot/BOT_SPEC_B.md`](bot/BOT_SPEC_B.md)) on 1-hour Binance spot candles with **real orders
-and a resting stop-loss on the exchange**. REST for candles/universe, plus a 1s
-websocket price feed while a position is open (stop / take-profit triggers), state / persistence / transaction logs in
-`bun:sqlite`, a native `Bun.serve` API (zero runtime dependencies) + a client-side rendered dashboard. Designed to run on a Raspberry Pi Zero 2W (about 35 MB RSS).
+Trades **pluggable strategies** (see `src/strategies`) on 1-hour Binance spot candles with **real orders and a resting
+stop-loss on the exchange**. This build registers **none**, so bots only manage open positions (stop / trail /
+take-profit) and queue no new entries. REST for candles/universe, plus a 1s websocket price feed while a position is
+open (stop / take-profit triggers), state / persistence / transaction logs in `bun:sqlite`, a native `Bun.serve` API
+(zero runtime dependencies) + a client-side rendered dashboard. Designed to run on a Raspberry Pi Zero 2W (about 35 MB
+RSS).
 
 | `MODE` | Execution | Funds |
 |---|---|---|
 | `live` | Binance **spot** (`/api/v3/*`) on `api.binance.com` | **real** |
 | `test` | **paper trading**: real mainnet prices, simulated fills, fake USDT | none |
-| `dual` | **both at once**: a live and a paper engine side by side, switched with the mode badge | real (live side) + none (paper side) |
 
 ```sh
 bun install
@@ -34,29 +34,6 @@ bun run smoke               # end-to-end: app + worker against a mock Binance an
 - **Fake capital.** A new paper account starts with `PAPER_START_USDT` (default 10,000), or enough to back the copied
   bots. Use **“+ add test capital”** in the dashboard capital panel (or `POST /api/paper/capital`) to credit more.
 - The worker still fetches real mainnet candles/universe, so the strategy is evaluated on live data.
-
-## Running both at once (`MODE=dual`)
-`MODE=dual` starts the live engine and the paper engine in parallel and lets you flip the dashboard between them by
-clicking the mode badge (`LIVE ⇄` / `TEST ⇄`, remembered per browser).
-
-- **Two processes, two databases.** `bun run start` starts a supervisor (`src/dual.ts`) that owns `PORT`, serves the
-  dashboard and the token / session security, and runs the engines as child processes on loopback ports
-  (`LIVE_PORT`, default `PORT+1`; `TEST_PORT`, default `PORT+2`). The live engine uses `data/trading.sqlite`, the
-  paper engine `data-test/trading.sqlite`, exactly as in the single modes. A crashed engine is restarted (the other
-  one keeps running); the supervisor never opens a database and never trades.
-- **One universe scan.** Only the live engine scans the market. The paper engine copies the finished snapshot (assets,
-  scan counters, max assets) out of the live database whenever it changes (checked every 30 s; the live file is only
-  opened read-only). In the paper view the max-assets field is therefore read-only and "refresh" re-syncs from live;
-  change the max or start a scan in the live view. Candle fetching is still done by each engine for its own assets.
-- **API.** Calls are prefixed with the engine: `/api/live/bots`, `/api/test/bots`, … (the prefix is stripped before
-  the engine sees it). An unprefixed `/api/...` call is refused with `400 mode_required`, so a script can never act on
-  the wrong engine by omission. `GET /api/mode` lists both engines and their health; `/api/session` stays unprefixed.
-- **Credentials.** The paper engine never receives `BINANCE_API_KEY` / `BINANCE_API_SECRET`. The live keys are required to
-  start (as in `MODE=live`). `TEST_DB_RESET=1` only applies to the paper engine.
-- **Telegram.** Both engines use the same `TELEGRAM_*` settings; paper messages are prefixed with `[TEST]`.
-- **Tunnel.** `TUNNEL=true` starts one tunnel on the supervisor; the engines are never exposed.
-- The paper database is seeded from the live one on first boot, as in `MODE=test`. The live engine is started first
-  so it exists by then.
 
 ## Live version: what is different
 - **Spot API key.** Create the key with *Reading* + *Spot trading*, **no withdrawals**, and whitelist the server IP.
@@ -86,25 +63,18 @@ clicking the mode badge (`LIVE ⇄` / `TEST ⇄`, remembered per browser).
   was cancelled, protection is re-placed immediately. Every order carries a client order id so an ambiguous failure is
   resolved before retrying.
 
-## Strategy and dynamic universe
-- **Per-bot strategy (A/B).** Each bot is created with one strategy and keeps it for life.
-- **A — Donchian-40 / EMA200, 1h long-only.** Entry on a 40-bar breakout above the prior 40 highs, close
-  above EMA200 (`min_periods=400`), volume between 1.5× and 5× its 20-bar average, and no entry more than 2 ATR above
-  the channel. **Classic 1h ATR trail:** initial and hard stops at 2 ATR (resting on the exchange), trailed at 2 ATR
-  from the highest close. It keeps the stagnation exit at bar 24 if the trade never reached +1R and the time stop at
-  48 bars.
-  Every entry commits the bot's whole cash allocation (the allocation is the risk budget); the worst-case stop distance
-  (stop + 5× stop slippage) defines the loss the position can take.
-  In paper mode (`MODE=test`, including the test engine of `MODE=dual`) A's regime **minimum score is not enforced**:
-  every Donchian signal is allowed, and the ENTRY SIGNAL message shows the asset's score (and notes that the minimum
-  was not applied). This is a test-only override; live mode keeps BULL 0.45 / NEUTRAL 0.60 / BEAR 0.80.
-- **B — Bollinger rebound/expansion, 1h long-only (test mode only).** Two entries on Bollinger(20, 2.0): a
-  lower-band washout reclaim (Mode R) and a fresh upper-band break after a squeeze/expansion (Mode E). Volume,
-  ATR percentile, ATR% and liquidity are hard filters; the score needs the regime minimum. B is **not disabled in
-  BEAR** — Mode R is the primary BEAR entry, but it demands a deeper washout, more volume and a stable BTC, while
-  Mode E requires EMA200 and top-30% relative strength. BEAR management uses tighter 1.0–1.5 ATR stops/trails and
-  shorter stagnation/time stops (6/18–24 bars). The New Bot dialog offers A/B; B is refused outside `MODE=test`.
-  See [`bot/BOT_SPEC_B.md`](bot/BOT_SPEC_B.md).
+## Strategies and dynamic universe
+- **Strategy plug-ins, none registered by default.** A strategy is a small pure module in `src/strategies` that
+  receives a feature row plus the visible universe and returns an entry signal (score, optional stop ATR, detail) or
+  `null`. The registry (`src/strategies/index.ts`) is empty in this build: the engine still scans every bar but queues
+  nothing, while open positions keep their stop / trail / take-profit management. To add one, create a file exporting a
+  `Strategy` and call `registerStrategy()`; to remove it, delete the registration (persisted trades keep the id and are
+  displayed with it).
+- **Shared position risk.** Every entry commits the bot's whole cash allocation (the allocation is the risk budget);
+  the worst-case stop distance (initial/hard stop + 5× stop slippage) defines the loss the position can take. The
+  engine always applies the 2 ATR initial/hard stop resting on the exchange, the 2 ATR close trail, the stagnation exit
+  at bar 24 if the trade never reached +1R, and the 48-bar time stop. Take-profit and stop-to-breakeven are per-bot
+  options.
 - **No manual asset selection.** A dynamic universe filter (`src/universe.ts`) is rebuilt twice a day, at **00:00 and
   11:45 UTC**, using three layers: (1) eligibility from `exchangeInfo` plus Binance's public product metadata (TRADING,
   USDT quote, spot, no `Monitoring`- or `bStocks`-tagged, stable, leveraged or wrapped assets; `Seed` listings are
@@ -124,9 +94,9 @@ clicking the mode badge (`LIVE ⇄` / `TEST ⇄`, remembered per browser).
   the same candles give the exact 24h volume) for candidates that already passed the $1M/24h ticker pre-filter.
 - **Data is pulled only when needed.** An asset is fetched only if at least one *active* bot follows it. While a bot is
   in a trade it needs only the asset it is trading. Stored candles of assets nobody references are purged.
-- **State always lives in SQLite**: positions, pending orders, regime, cooldown, drawdown pause, degradation, rolling R,
-  the daily accumulator and the last processed bar are committed atomically per bar. Schema upgrades run automatically
-  (`src/migrate.ts`).
+- **State always lives in SQLite**: positions, pending orders, cooldown, drawdown pause, rolling R, the daily
+  accumulator and the last processed bar are committed atomically per bar. Schema upgrades run automatically
+  (`src/migrate.ts`, currently v17).
 - **Telegram notifications** (set `TELEGRAM_BOT_TOKEN` / `TELEGRAM_CHAT_ID`), each naming the bot and the strategy:
   entry signal queued, **BUY**, exit signal queued, **SELL** (P/L, R, reason), stop placed/tightened, bot lifecycle,
   failed orders with the Binance API error reason, failed functional API requests (candles, universe, balances,
@@ -140,8 +110,8 @@ clicking the mode badge (`LIVE ⇄` / `TEST ⇄`, remembered per browser).
 (red) / **TEST** (amber, paper trading) badge shows the mode. The **universe panel** shows the selected assets, the
 candidate count, the last refresh and the configurable maximum (with a manual refresh button). The **capital panel**
 shows actual capital, allocated, unallocated, USDT free / locked, drift warnings and each bot's share; in test mode it
-also has **+ add test capital** to credit fake USDT. Per bot: equity / P/L, position and strategy, regime and
-protections, analytics and the transaction log.
+also has **+ add test capital** to credit fake USDT. Per bot: equity / P/L, position and strategy, protections,
+analytics and the transaction log.
 
 **Capital allocation is the risk.** Every bot commits its entire cash balance on each entry — there is no separate
 risk-percentage budget or position cap. The capital allocated to a bot is therefore what is at stake: the initial stop
@@ -155,8 +125,7 @@ selected PnL. The bot exits at market as soon as the position reaches that net t
 the exit fee and slippage). Set it to 0 to disable. The threshold is checked intrabar by the 1s websocket price feed
 (with the 15s REST monitor as the fallback) and again on every closed bar; editing it also applies to an open trade. **A take-profit also caps the stop:** the hard stop and
 the initial/trail reference are tightened so the worst-case loss (stop distance + the 5× stop-slippage stress) cannot
-exceed the TP's net profit — a minimum 1:1 payoff. The cost gate is deliberately independent of the TP (it always
-measures the standard 2 ATR stop), so a tight TP is allowed; it simply makes the round trip a larger share of the
+exceed the TP's net profit — a minimum 1:1 payoff. A tight TP simply makes the round trip a larger share of the
 realized risk. Only a TP smaller than the stop-slippage stress itself is rejected (the stop would sit at or above the
 fill).
 
@@ -178,8 +147,8 @@ well. The checkbox can be changed on an open trade; enabling it does not loosen 
 
 **Cooldown** (per bot, on by default): after an exit the bot waits 6–48 bars (longer after a stop or a losing streak)
 before it may open a new trade. The **Disable cooldown** checkbox in the create/edit dialog removes that pause; the
-account-level protections (10% cash-drawdown pause, rolling-loss cap, strategy degradation) still apply. Disabling it
-also releases an active cooldown immediately (the counter is simply ignored and expires on its own).
+account-level protections (10% cash-drawdown pause and rolling-loss cap) still apply. Disabling it also releases an
+active cooldown immediately (the counter is simply ignored and expires on its own).
 
 ## Security
 - Plaintext API traffic from public addresses is refused (`FORCE_HTTPS`) and page requests redirect to HTTPS.
@@ -214,10 +183,7 @@ also releases an active cooldown immediately (the counter is simply ignored and 
 | Variable | Default | |
 |---|---|---|
 | `ACCESS_TOKEN` | — | required (dashboard / API token) |
-| `MODE` | — | **required**: `live` (spot, real funds), `test` (paper trading) or `dual` (both at once, see above) |
-| `LIVE_PORT`, `TEST_PORT` | `PORT+1`, `PORT+2` | loopback ports of the two engines (dual mode) |
-| `UNIVERSE_SHARE_FROM` | — | test mode: live database to copy the universe from instead of scanning (set automatically in dual mode) |
-| `TELEGRAM_PREFIX` | — | text put in front of every Telegram message (set to `[TEST] ` for the paper engine in dual mode) |
+| `MODE` | — | **required**: `live` (spot, real funds) or `test` (paper trading) |
 | `BINANCE_API_KEY`, `BINANCE_API_SECRET` | — | **required in live mode**; spot key, no withdrawals. Ignored in test mode |
 | `PORT` | 3000 | |
 | `HOST` | `127.0.0.1` | bind address; `0.0.0.0` makes the dashboard reachable on the LAN |
@@ -251,12 +217,11 @@ also releases an active cooldown immediately (the counter is simply ignored and 
 | `API_RATE_LIMIT_MAX` / `API_RATE_LIMIT_WINDOW_SECONDS` | 240 / 60 | per-IP API budget |
 | `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID` | — | optional, but strongly recommended in live mode |
 
-The app refuses to start when `ACCESS_TOKEN` or `MODE` is missing, `MODE` is not `live|test|dual`, or live-mode API
-credentials are absent (`MODE=dual` needs them too). `MODE=test` never reads `BINANCE_API_KEY` / `BINANCE_API_SECRET`.
+The app refuses to start when `ACCESS_TOKEN` or `MODE` is missing, `MODE` is not `live|test`, or live-mode API
+credentials are absent. `MODE=test` never reads `BINANCE_API_KEY` / `BINANCE_API_SECRET`.
 
 ## Behaviour worth knowing
-- **Regime needs ≥ 4 assets including `BTCUSDT`** in the bot's tracked set (spec §8); otherwise it stays NEUTRAL.
-  While a bot holds a position only the held asset is pulled, so the regime is frozen (kept, not reset) until it exits.
+- With no strategy registered a flat bot does nothing each bar; an open position is still managed normally.
 - A bar is evaluated once every asset the bot tracks has it (or 10 minutes after it closed, so a halted pair cannot stall
   a bot).
 - Every entry commits the bot's whole cash allocation; entries below the 10 USDT minimum notional are skipped.
@@ -268,26 +233,23 @@ credentials are absent (`MODE=dual` needs them too). `MODE=test` never reads `BI
   position stays managed (the sell is retried automatically).
 
 ## Documentation
-`AGENT.md` architecture and remaining tasks · `schema.sql` locked DB schema (v16) · `openapi.yml` HTTP API ·
-`bot/BOT_SPEC.md` strategy A and universe specification · `bot/BOT_SPEC_B.md` strategy B (Bollinger) specification.
+`AGENT.md` architecture and remaining tasks · `schema.sql` locked DB schema (v17) · `openapi.yml` HTTP API ·
+`bot/BOT_SPEC.md` universe and risk specification.
 
 ## Candle timeframe (1h)
 The whole bot runs on **1h candles**. The timeframe lives in one place, `src/time.ts` (`BAR_MS`, `BAR_INTERVAL`,
 `BAR_LABEL`); everything defined "per day" (`BARS_PER_DAY` = 24, the day-end bar at 23:00 UTC, the 24h alert
 de-duplication, the 24h stats and the 30-day median) is derived from it.
 
-- **Strategy lengths are in bars, not hours.** Donchian-40, EMA200, ATR14, the 20-bar volume average, the 60-bar
-  relative return and the other indicator windows are unchanged, so on 1h they look back 4× less wall-clock time than
-  they did on 4h. The risk timers in `src/params.ts` are bar counts too: drawdown pause (42), rolling-loss window (42),
-  cooldowns (6/12/48), degrade freeze (180), time stop (48) and stagnation exit (24) now span 1h bars. Multiply them by
-  4 if you want the same wall-clock durations as the 4h version; re-validate before trading real funds either way.
-- **Cost gate follows the stop unit.** The gate is `maxCostInR = 0.525` of the 2.0 ATR risk — the same 1.05 ATR
-  absolute cost allowance as the earlier 0.30 × 3.5 ATR calibration. Slippage tiers are per 1h bar: 10 bps at ≥ $25M/bar
-  and 15 bps at ≥ $6.25M/bar (the 4h $100M/$25M divided by four), and `volumeUsdMedian` is a 720-bar (30-day)
-  median so the tiers and the universe median use the same wall-clock window.
+- **Indicator and risk lengths are in bars, not hours.** ATR14 and any indicator windows a strategy adds are evaluated
+  on 1h bars. The risk timers in `src/params.ts` are bar counts too: drawdown pause (42), rolling-loss window (42),
+  cooldowns (6/12/48), time stop (48) and stagnation exit (24) now span 1h bars.
+- **Slippage tiers are per 1h bar:** 10 bps at ≥ $25M/bar and 15 bps at ≥ $6.25M/bar (the 4h $100M/$25M divided by
+  four), and `volumeUsdMedian` is a 720-bar (30-day) median so the tiers and the universe median use the same
+  wall-clock window.
 - **Upgrading an existing database** (schema v10 → v11) is automatic: stored 4h candles and features are dropped
-  (the worker re-fetches 1h history), the bar indices inside each bot's state are multiplied by 4 so pauses, freezes
-  and the rolling-loss window keep their wall-clock meaning, and the universe is rescanned. Relative counters
+  (the worker re-fetches 1h history), the bar indices inside each bot's state are multiplied by 4 so pauses and the
+  rolling-loss window keep their wall-clock meaning, and the universe is rescanned. Relative counters
   (`cooldown`, `barsHeld`) are left as they are, so switch while bots are flat. Paper mode (`data-test/`) migrates the
   same way when its copy is opened.
 - **REST budget.** The worker now wakes every hour instead of every four. The universe scan costs 5 request weight per

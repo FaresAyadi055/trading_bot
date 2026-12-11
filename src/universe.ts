@@ -177,7 +177,7 @@ export function eligibleSymbol(s: EligibilityRow): boolean {
   if (s.tags?.some((t) => BLOCKED_TAGS.test(t))) return false
   const base = s.symbol.slice(0, -4)
   // Stablecoins / fiat pegs. Their tiny ATR makes a 0.02% move look like a
-  // multi-ATR breakout, so they must never reach the Donchian scan.
+  // multi-ATR breakout, so they must never reach the strategy scan.
   // `U`, `RWUSD` and `KGST` are newer listings that bypassed the old list.
   if (/^(USDC|FDUSD|TUSD|BUSD|DAI|USDP|USDD|EUR|GBP|AEUR|BIDR|IDRT|TRY|RUB|UAH|BRL|ARS|JPY|ZAR|PLN|RON|MXN|CZK|NGN|XUSD|USD1|PYUSD|RLUSD|BFUSD|USDE|SUSDE|USDS|LUSD|GUSD|FRAX|CRVUSD|USDF|USDG|AUSD|EURC|EURI|EURS|RWUSD|KGST|U)$/.test(base)) return false
   // Gold-backed tokens track a single commodity, not a crypto market.
@@ -195,5 +195,5 @@ export function universeLooksBroken(prevSelected: number, selected: number, maxA
   if (selected <= 0) return true
   // A deliberate cap reduction is not a collapsed scan: compare with what the cap could have kept.
   const baseline = Math.min(prevSelected, maxAssets != null && maxAssets > 0 ? maxAssets : prevSelected)
-  return baseline >= P.minSymbolsCrossSection && selected < baseline * P.universe.minRetainFraction
+  return baseline >= P.universe.minBaselineSymbols && selected < baseline * P.universe.minRetainFraction
 }

@@ -1,22 +1,23 @@
-// Per-bar bot engine: BOT_SPEC §9.1 pipeline, implemented as a pure function over (bot, state, rows).
-//   1 features -> 2 regime -> 3 pause expiry / cooldown -> 4 pending order at the bar open
-//   -> 5 manage the position -> 6 scan for entries -> 7 bookkeeping
+// Per-bar bot engine: pipeline
+//   1 market features (provided by the caller) -> 2 pause expiry / cooldown -> 3 pending order at the bar open
+//   -> 4 manage the position -> 5 scan registered strategies for entries -> 6 bookkeeping.
+// Position risk (stop-loss, trail, take-profit, time/stagnation exits) is shared; entry signals are plug-ins.
 import { BARS_PER_DAY, barIndex } from './time'
 import type { Row } from './features'
 import * as M from './messages'
-import { BEAR, NEUTRAL, P, bRegime, bStopParams, slipFor, type Strat } from './params'
-import { crossSection, evaluateSymbol, rankCmp, regimeName, regimeUpdate, type Blocked, type BlockReason, type Pick } from './strategy'
+import { P, slipFor } from './params'
+import { strategies } from './strategies'
+import type { Blocked, BlockReason, StrategyPick } from './strategies/types'
 import type { BotRow, BotState, DayLog, Fx, Position } from './types'
 
 const DAY_LINES_MAX = 40
 const BLOCK_DEDUPE_BARS = BARS_PER_DAY // the same (symbol, strategy, reason) alert is repeated at most once per 24h
 
-export const newDay = (startBar: number): DayLog => ({ startBar, lines: [], signals: { A: 0, B: 0 }, blocked: {}, trades: 0, pnl: 0 })
+export const newDay = (startBar: number): DayLog => ({ startBar, lines: [], signals: {}, blocked: {}, trades: 0, pnl: 0 })
 export function newBotState(cash: number, startBar = 0): BotState {
   return {
     position: null, pending: null, peak: cash, pauseUntil: null, cooldown: 0, consecutiveLosses: 0,
-    frozenUntil: { A: 0, B: 0 }, rHistory: { A: [], B: [] }, closedR: [], regime: { state: 1, pending: null, count: 0 },
-    counters: {}, day: newDay(startBar), blockNotified: {},
+    closedR: [], counters: {}, day: newDay(startBar), blockNotified: {},
   }
 }
 const inc = (o: Record<string, number>, k: string, n = 1) => { o[k] = (o[k] ?? 0) + n }
@@ -25,8 +26,6 @@ const hhmm = (t: number) => new Date(t).toISOString().slice(11, 16)
 /** `live`: the engine only DECIDES (pending orders / exitNow); src/live.ts places the real order and books the actual fill. */
 export interface StepOpts {
   now: number; fresh: boolean; live?: boolean
-  /** Paper/test mode: A's regime minimum score is shown in the signal but does not block the entry. */
-  allowLowScore?: boolean
 }
 /** An executed order as reported by the exchange layer. */
 export interface RealFill { qty: number; usdt: number; feeUsdt: number; orderRef: string }
@@ -38,7 +37,7 @@ const cooldownBars = (reason: string, losses: number) => {
   return Math.min(P.cooldownMax, Math.max(floor, P.cooldownStep * losses))
 }
 
-/** Realise a sell. `fill` already includes slippage. Updates cash, R history, cooldown, degradation and the drawdown pause. */
+/** Realise a sell. `fill` already includes slippage. Updates cash, R history, cooldown and the drawdown pause. */
 export function closePosition(bot: BotRow, st: BotState, fx: Fx, o: StepOpts, bar: number, t: number, fill: number, reason: string, real?: RealFill) {
   const pos = st.position!
   if (o.live && !real) { // live: record the intent only, the real sell is executed (and booked) by src/live.ts
@@ -67,19 +66,7 @@ export function closePosition(bot: BotRow, st: BotState, fx: Fx, o: StepOpts, ba
   inc(st.counters, 'trades'); inc(st.counters, `exit_${reason}`)
 
   st.consecutiveLosses = r < 0 ? st.consecutiveLosses + 1 : 0
-  // B is designed to re-enter repeatedly during a sustained breakout, so `no_cooldown` really means no wait —
-  // except after a losing trade, where a short pause avoids re-buying the same failed washout.
-  st.cooldown = bot.no_cooldown
-    ? pos.strategy === 'B' && r < 0 ? P.B.lossCooldownBars : 0
-    : cooldownBars(reason, st.consecutiveLosses)
-  const hist = st.rHistory[pos.strategy]
-  hist.push(r)
-  while (hist.length > P.degradeWindow) hist.shift()
-  if (hist.length >= P.degradeWindow && hist.reduce((a, b) => a + b, 0) <= P.degradeMinSumR) {
-    st.frozenUntil[pos.strategy] = Math.max(st.frozenUntil[pos.strategy], bar + P.degradeBars)
-    fx.events.push({ ts: o.now, kind: 'strategy_degraded', symbol: pos.symbol, detail: `${M.strat(pos.strategy)} frozen for ${P.degradeBars} bars` })
-    dayLine(st, `${hhmm(t)} ${M.strat(pos.strategy)} frozen for ${P.degradeBars} bars (last ${P.degradeWindow} trades <= ${P.degradeMinSumR}R)`)
-  }
+  st.cooldown = bot.no_cooldown ? 0 : cooldownBars(reason, st.consecutiveLosses)
   st.closedR.push({ bar, r })
   if (bot.cash > st.peak) st.peak = bot.cash
   else if (bot.cash <= st.peak * (1 - P.ddPause)) {
@@ -90,11 +77,11 @@ export function closePosition(bot: BotRow, st: BotState, fx: Fx, o: StepOpts, ba
   st.position = null
 }
 
-const rejectEntry = (bot: BotRow, st: BotState, fx: Fx, o: StepOpts, t: number, pend: NonNullable<BotState['pending']>, why: string, reason = 'min_notional') => {
+const rejectEntry = (bot: BotRow, st: BotState, fx: Fx, o: StepOpts, t: number, pend: NonNullable<BotState['pending']>, why: string, reason: BlockReason = 'min_notional') => {
   inc(st.counters, 'entry_rejected')
   fx.events.push({ ts: o.now, kind: 'entry_rejected', symbol: pend.symbol, detail: why })
   inc(st.day.blocked, reason)
-  note(fx, o, false, 'blocked', M.msgBlocked(bot, [{ symbol: pend.symbol, strategy: pend.strategy, reason: reason as BlockReason, detail: why }], regimeName(st.regime.state), t), pend.strategy)
+  note(fx, o, false, 'blocked', M.msgBlocked(bot, [{ symbol: pend.symbol, strategy: pend.strategy, reason, detail: why }], t), pend.strategy)
 }
 export { rejectEntry }
 
@@ -113,11 +100,9 @@ function tpRiskBudget(bot: BotRow, slip: number): { profitFrac: number; stressFr
 /**
  * Stop levels for an entry. Without a take-profit: the standard 2.0 ATR initial / 2.0 ATR hard stops.
  * With one: both are tightened so the worst-case loss (hard-stop distance + the 5x stop-slippage stress)
- * never exceeds the TP's net unit profit — a minimum 1:1 reward/risk. The cost gate is NOT re-applied here:
- * it always measures the standard 2.0 ATR stop, so the TP choice cannot loosen the gate (it can only shrink
- * the real risk, and with it the realized R multiple).
+ * never exceeds the TP's net unit profit — a minimum 1:1 reward/risk.
  */
-function entryStops(bot: BotRow, pend: NonNullable<BotState['pending']>, fill: number, state = NEUTRAL):
+function entryStops(bot: BotRow, pend: NonNullable<BotState['pending']>, fill: number):
   { ok: true; stop: number; hard: number; stopDist: number } | { ok: false; why: string } {
   const slip = pend.slip ?? P.slip.mid
   const atr = pend.atr!
@@ -126,26 +111,23 @@ function entryStops(bot: BotRow, pend: NonNullable<BotState['pending']>, fill: n
   // The 5x stop-slippage stress is part of the risk, so reserve it before sizing the stop.
   const room = (profitFrac - stressFrac) * fill
   if (profitFrac !== Infinity && !(room > 0)) return { ok: false, why: 'take-profit too close to cover the stop slippage' }
-  const sp = pend.strategy === 'B'
-    ? bStopParams(state, pend.mode ?? 'R')
-    : { stopAtr: P.A.stopAtr, hardStopAtr: P.A.hardStopAtr, trailAtr: P.A.trailAtr, maxHoldBars: P.maxHoldBars }
-  const atrHard = sp.hardStopAtr * atr
+  const atrHard = P.risk.hardStopAtr * atr
   const hardDist = Math.min(atrHard, room)           // the actual risk distance
   const stopDist = hardDist + slipStress
-  const initialDist = Math.min(sp.stopAtr * atr, hardDist) // R / trail floor
+  const initialDist = Math.min(P.risk.stopAtr * atr, hardDist) // R / trail floor
   if (!(stopDist > 0) || !(initialDist > 0)) return { ok: false, why: 'bad stop distance' }
   return { ok: true, stop: fill - initialDist, hard: fill - hardDist, stopDist }
 }
 
 /**
- * Position size and stop levels for a pending entry at reference fill price `fill` (spec §9.2).
+ * Position size and stop levels for a pending entry at reference fill price `fill`.
  * Every bot commits its whole cash allocation: the allocation is the risk budget, and the stop distance
  * (hard stop + stop slippage) turns it into the worst-case loss the position can actually take.
  */
-export function sizeEntry(bot: BotRow, pend: NonNullable<BotState['pending']>, fill: number, state = NEUTRAL):
+export function sizeEntry(bot: BotRow, pend: NonNullable<BotState['pending']>, fill: number):
   { ok: true; notional: number; stop: number; hard: number; stopDist: number } | { ok: false; why: string } {
   if (!(bot.cash > 0)) return { ok: false, why: 'no cash' }
-  const z = entryStops(bot, pend, fill, state)
+  const z = entryStops(bot, pend, fill)
   if (!z.ok) return z
   const notional = bot.cash
   if (!(notional >= P.minNotional)) return { ok: false, why: `notional ${notional.toFixed(2)} USDT below the ${P.minNotional} USDT minimum` }
@@ -179,13 +161,13 @@ function openPosition(bot: BotRow, st: BotState, fx: Fx, o: StepOpts, t: number,
   p: { fill: number; notional: number; qty: number; fee: number; stop: number; hard: number; stopDist: number; high: number; close: number; slip: number; orderRef?: string }) {
   bot.cash -= p.notional
   st.position = {
-    symbol: pend.symbol, strategy: pend.strategy, mode: pend.mode, entryTs: t, entryFill: p.fill, qty: p.qty, notional: p.notional,
+    symbol: pend.symbol, strategy: pend.strategy, entryTs: t, entryFill: p.fill, qty: p.qty, notional: p.notional,
     initialStop: p.stop, stop: p.stop, hardStop: p.hard,
     restingStop: p.hard, stopOrderId: null,
     highestClose: p.close, highestHigh: p.high, ratcheted: false, barsHeld: 1, riskUsdt: p.qty * p.stopDist,
     maxUnrealizedR: 0, slip: p.slip,
   }
-  inc(st.counters, `executed${pend.strategy}`)
+  inc(st.counters, 'executed')
   fx.tx.push({
     ts: o.now, bar_time: t, symbol: pend.symbol, action: 'BUY', strategy: pend.strategy, price: p.fill, qty: p.qty, notional: p.notional, fee: p.fee,
     pnl: null, pnl_pct: null, r_multiple: null, exit_reason: null, cash_after: bot.cash, order_ref: p.orderRef ?? null,
@@ -200,7 +182,7 @@ function fillEntry(bot: BotRow, st: BotState, fx: Fx, o: StepOpts, t: number, ro
   if (!row || !Number.isFinite(row.open) || row.open <= 0) return rejectEntry(bot, st, fx, o, t, pend, 'no candle for the fill bar; entry dropped')
   const slip = pend.slip ?? slipFor(pend.symbol, row.volumeUsdMedian)
   const fill = row.open * (1 + slip)
-  const z = sizeEntry(bot, pend, fill, st.regime.state)
+  const z = sizeEntry(bot, pend, fill)
   if (!z.ok) return rejectEntry(bot, st, fx, o, t, pend, z.why)
   const qty = (z.notional - z.notional * P.fee) / fill
   openPosition(bot, st, fx, o, t, pend, { fill, notional: z.notional, qty, fee: z.notional * P.fee, stop: z.stop, hard: z.hard, stopDist: z.stopDist, high: row.high, close: row.close, slip })
@@ -212,29 +194,16 @@ export function applyLiveEntry(bot: BotRow, st: BotState, fx: Fx, o: StepOpts, t
   st.pending = null
   const fill = real.usdt / real.qty
   const slip = pend.slip ?? P.slip.mid
-  // Same capped stops as the simulated path. The pre-buy sizeEntry() check already ran at the reference price;
-  // the cost gate is a pre-trade filter on the standard ATR stop and is not involved here.
-  const z = entryStops(bot, pend, fill, st.regime.state)
-  const sp = pend.strategy === 'B'
-    ? bStopParams(st.regime.state, pend.mode ?? 'R')
-    : { stopAtr: P.A.stopAtr, hardStopAtr: P.A.hardStopAtr }
-  const stop = z.ok ? z.stop : fill - sp.stopAtr * pend.atr!
-  const hard = z.ok ? z.hard : fill - sp.hardStopAtr * pend.atr!
+  // Same capped stops as the simulated path. The pre-buy sizeEntry() check already ran at the reference price.
+  const z = entryStops(bot, pend, fill)
+  const stop = z.ok ? z.stop : fill - P.risk.stopAtr * pend.atr!
+  const hard = z.ok ? z.hard : fill - P.risk.hardStopAtr * pend.atr!
   const stopDist = z.ok ? z.stopDist : (fill - hard) + fill * slip * P.stopSlipMult
   openPosition(bot, st, fx, o, t, pend, { fill, notional: real.usdt, qty: real.qty, fee: real.feeUsdt, stop, hard, stopDist, high: fill, close: fill, slip, orderRef: real.orderRef })
 }
 
 function manage(bot: BotRow, st: BotState, fx: Fx, o: StepOpts, i: number, t: number, row: Row | undefined) {
   const pos = st.position!
-  // Strategy-specific management. A keeps the 1h Donchian stop model. B is faster by design: shorter holds,
-  // tighter regime trail, and an earlier stagnation exit.
-  const isB = pos.strategy === 'B'
-  const bsp = isB ? bStopParams(st.regime.state, pos.mode ?? 'R') : null
-  const trailAtr = bsp ? bsp.trailAtr : P.A.trailAtr
-  const maxHoldBars = bsp ? bsp.maxHoldBars : P.maxHoldBars
-  const beCfg = isB ? P.B.breakeven : P.A.breakeven
-  const stagnationBars = isB ? bRegime(st.regime.state).stagnationBars : P.A.stagnationBars
-  const stagnationMinR = isB ? P.B.stagnationMinR : P.A.stagnationMinR
   if (!row) { pos.barsHeld++; return } // no candle for the held symbol on this bar
   const { open: op, high: h, low: l, close: c } = row
   const atr = row.atr14
@@ -257,7 +226,7 @@ function manage(bot: BotRow, st: BotState, fx: Fx, o: StepOpts, i: number, t: nu
   }
   // safety: features unavailable -> keep the position protected by the resting stop and the time cap, do not ratchet
   if (!row.dataOk) {
-    if (pos.barsHeld >= maxHoldBars) closePosition(bot, st, fx, o, i, t, c * (1 - pos.slip), 'TIME')
+    if (pos.barsHeld >= P.maxHoldBars) closePosition(bot, st, fx, o, i, t, c * (1 - pos.slip), 'TIME')
     else pos.barsHeld++
     return
   }
@@ -274,11 +243,11 @@ function manage(bot: BotRow, st: BotState, fx: Fx, o: StepOpts, i: number, t: nu
   // protected before the target; without one it stays `atR` of unrealized R, measured on the initial-stop distance.
   // The breakeven floor is part of `pos.stop`, so the exchange resting stop moves with it.
   const beArmed = bot.breakeven && (tp != null
-    ? pos.highestHigh >= pos.entryFill + beCfg.tpArmFraction * (tp - pos.entryFill)
-    : pos.maxUnrealizedR >= beCfg.atR)
-  const be = beArmed ? breakevenPrice(pos) + beCfg.bufferAtr * atr : null
+    ? pos.highestHigh >= pos.entryFill + P.risk.breakeven.tpArmFraction * (tp - pos.entryFill)
+    : pos.maxUnrealizedR >= P.risk.breakeven.atR)
+  const be = beArmed ? breakevenPrice(pos) + P.risk.breakeven.bufferAtr * atr : null
 
-  const trail = pos.highestClose - trailAtr * atr
+  const trail = pos.highestClose - P.risk.trailAtr * atr
   // The per-bot "disable trailing" flag keeps the stop at its initial level: the ATR trail is skipped, while the
   // optional stop-to-breakeven floor below can still lift the stop to net breakeven.
   if (!bot.no_trailing && Number.isFinite(trail)) pos.stop = Math.max(pos.stop, trail)
@@ -291,7 +260,7 @@ function manage(bot: BotRow, st: BotState, fx: Fx, o: StepOpts, i: number, t: nu
     pos.ratcheted = pos.restingStop > pos.hardStop
   }
 
-  // 3. kill switch, time cap, regime tightening
+  // 3. kill switch and time cap
   const pctl = row.atrPctPctl
   if (Number.isFinite(pctl) && pctl > P.kill.pctlMin) {
     if (rNow < P.kill.rNowMin) { closePosition(bot, st, fx, o, i, t, c * (1 - pos.slip), 'KILL'); return }
@@ -305,16 +274,9 @@ function manage(bot: BotRow, st: BotState, fx: Fx, o: StepOpts, i: number, t: nu
       dayLine(st, `${hhmm(t)} stop tightened ${pos.symbol} -> ${M.px(ks)} (volatility kill switch)`)
     }
   }
-  if (pos.barsHeld >= maxHoldBars) { closePosition(bot, st, fx, o, i, t, c * (1 - pos.slip), 'TIME'); return }
-  if (P.regime.tightenOnBear && st.regime.state === BEAR && !bot.no_trailing) {
-    const rs = c - P.regime.tightenAtrMult * atr
-    if (Number.isFinite(rs) && rs > pos.stop) {
-      pos.stop = rs
-      pos.ratcheted = pos.stop > pos.initialStop
-    }
-  }
-  // 4. stagnation: free the slot if the trade never reached the strategy's minimum R by its deadline
-  if (pos.barsHeld >= stagnationBars && pos.maxUnrealizedR < stagnationMinR) {
+  if (pos.barsHeld >= P.maxHoldBars) { closePosition(bot, st, fx, o, i, t, c * (1 - pos.slip), 'TIME'); return }
+  // 4. stagnation: free the slot if the trade never reached +1R by bar P.risk.stagnationBars
+  if (pos.barsHeld >= P.risk.stagnationBars && pos.maxUnrealizedR < P.risk.stagnationMinR) {
     closePosition(bot, st, fx, o, i, t, c * (1 - pos.slip), 'STAGNATION')
     return
   }
@@ -334,19 +296,7 @@ export function stepBot(bot: BotRow, st: BotState, rows: Map<string, Row>, t: nu
   const i = barIndex(t)
   const live = [...rows.values()].filter((r) => r.dataOk)
 
-  // 2. regime (every bar). Needs >= 4 dataOk symbols and the BTC anchor; otherwise the state is left unchanged.
-  if (live.length >= P.minSymbolsCrossSection) {
-    const anchor = rows.get(P.regimeAnchor)
-    if (anchor && anchor.dataOk) {
-      const breadth = live.filter((r) => r.close > r.ema200).length / live.length
-      const before = st.regime.state
-      if (regimeUpdate(st.regime, anchor.close > anchor.ema200, breadth)) {
-        fx.events.push({ ts: o.now, kind: 'regime_change', symbol: null, detail: `${regimeName(before)} -> ${regimeName(st.regime.state)} (breadth ${(breadth * 100).toFixed(0)}%)` })
-        dayLine(st, `${hhmm(t)} regime ${regimeName(before)} -> ${regimeName(st.regime.state)}`)
-      }
-    }
-  }
-  // 3. pause expiry, cooldown, rolling-window pruning
+  // 2. pause expiry, cooldown, rolling-window pruning
   if (st.pauseUntil != null && i >= st.pauseUntil) { st.pauseUntil = null; st.peak = bot.cash }
   if (st.cooldown > 0) st.cooldown--
   st.closedR = st.closedR.filter((x) => x.bar > i - P.lossWindowBars)
@@ -355,7 +305,7 @@ export function stepBot(bot: BotRow, st: BotState, rows: Map<string, Row>, t: nu
   // live: a sell that is still waiting for execution blocks everything else (src/live.ts retries it)
   if (o.live && st.exitNow) return
 
-  // 4. pending order resolved at this bar's open
+  // 3. pending order resolved at this bar's open
   if (st.pending) {
     const pend = st.pending
     if (pend.kind === 'entry') {
@@ -370,56 +320,52 @@ export function stepBot(bot: BotRow, st: BotState, rows: Map<string, Row>, t: nu
     }
     if (o.live && st.exitNow) return
   }
-  // 5. manage the open position on its own symbol
+  // 4. manage the open position on its own symbol
   if (st.position) manage(bot, st, fx, o, i, t, rows.get(st.position.symbol))
   if (st.position || st.pending) return
 
-  // 6. flat and nothing pending: scan the whole tracked universe
-  scan(bot, st, rows, live, i, t, fx, o)
+  // 5. flat and nothing pending: ask the registered strategies for entry signals
+  scan(bot, st, live, i, t, fx, o)
 }
 
-function scan(bot: BotRow, st: BotState, rows: Map<string, Row>, live: Row[], i: number, t: number, fx: Fx, o: StepOpts) {
-  const strat: Strat = bot.strategy === 'B' ? 'B' : 'A'
-  const hasSignal = (r: Row) => (strat === 'B' ? r.signalB !== 0 : r.signalA)
-  for (const r of live) if (hasSignal(r)) st.day.signals[strat]++
+function scan(bot: BotRow, st: BotState, live: Row[], i: number, t: number, fx: Fx, o: StepOpts) {
+  const registered = strategies()
+  if (!registered.length) return // no strategies registered -> the bot only manages existing positions
   const weekR = st.closedR.reduce((a, x) => a + x.r, 0)
-  const degraded: Record<Strat, boolean> = { A: st.frozenUntil.A > i, B: st.frozenUntil.B > i }
   const block: BlockReason | null =
     st.pauseUntil != null ? 'drawdown_pause'
-      // A's no_cooldown skips the counter entirely. B keeps its short loss cooldown even with no_cooldown on.
-      : st.cooldown > 0 && (strat === 'B' || !bot.no_cooldown) ? 'cooldown'
+      : st.cooldown > 0 && !bot.no_cooldown ? 'cooldown'
         : weekR <= P.lossFloorR ? 'rolling_loss_cap'
-          : degraded[strat] ? 'strategy_degraded' : null
-  const reg = P.regime.table[st.regime.state]!
+          : null
   const blocked: Blocked[] = []
+  const picks: StrategyPick[] = []
 
-  // A is disabled in regimes that forbid entries. B deliberately trades in BEAR too (Mode R primary, Mode E
-  // only for strong relative strength) — its regime thresholds, not an allow flag, control the risk.
-  if (block || (strat === 'A' && !reg.allowEntries)) {
-    const why = block ?? 'cooldown'
-    for (const r of live) if (hasSignal(r)) blocked.push({ symbol: r.symbol, strategy: strat, reason: why, detail: '' })
-    report(bot, st, blocked, i, t, fx, o)
-    return
+  for (const strategy of registered) {
+    for (const r of live) {
+      const signal = strategy.evaluate({ row: r, universe: live })
+      if (!signal) continue
+      inc(st.day.signals, strategy.id)
+      if (block) { blocked.push({ symbol: r.symbol, strategy: strategy.id, reason: block, detail: '' }); continue }
+      picks.push({
+        symbol: r.symbol, strategy: strategy.id, score: signal.score ?? 0,
+        stopAtr: signal.stopAtr ?? P.risk.stopAtr, atr: r.atr14,
+        slip: slipFor(r.symbol, Number.isFinite(r.volumeUsdMedian) ? r.volumeUsdMedian : 0),
+        volumeUsdMedian: Number.isFinite(r.volumeUsdMedian) ? r.volumeUsdMedian : 0,
+      })
+    }
   }
 
-  const rs = crossSection(new Map(live.map((r) => [r.symbol, r.relReturn])))
-  const anchor = rows.get(P.regimeAnchor)
-  const btcOk = !!(anchor && anchor.dataOk && (anchor.rsi14 > P.B.btcRsiFloor || anchor.close > anchor.ema50))
-  const picks: Pick[] = []
-  for (const r of live) {
-    const e = evaluateSymbol(strat, r, rs.get(r.symbol) ?? 0.5, degraded, { state: st.regime.state, universeSize: live.length, btcOk, enforceMinScore: !o.allowLowScore })
-    blocked.push(...e.blocked)
-    if (e.pick) picks.push(e.pick)
-  }
-  picks.sort(rankCmp)
+  picks.sort((a, b) => b.score - a.score || b.volumeUsdMedian - a.volumeUsdMedian
+    || (a.symbol < b.symbol ? -1 : a.symbol > b.symbol ? 1 : 0)
+    || (a.strategy < b.strategy ? -1 : a.strategy > b.strategy ? 1 : 0))
   const best = picks[0]
   for (const p of picks.slice(1)) blocked.push({ symbol: p.symbol, strategy: p.strategy, reason: 'slot_taken', detail: `${best!.symbol} ${M.strat(best!.strategy)} scored ${best!.score.toFixed(2)} vs ${p.score.toFixed(2)}` })
   if (best) {
-    st.pending = { kind: 'entry', symbol: best.symbol, strategy: best.strategy, mode: best.mode, queuedBar: i, score: best.score, atr: best.atr, stopAtr: best.stopAtr, slip: best.slip }
-    inc(st.counters, `queued${strat}`)
+    st.pending = { kind: 'entry', symbol: best.symbol, strategy: best.strategy, queuedBar: i, score: best.score, atr: best.atr, stopAtr: best.stopAtr, slip: best.slip }
+    inc(st.counters, 'queued')
     fx.events.push({ ts: o.now, kind: 'entry_queued', symbol: best.symbol, detail: `${M.strat(best.strategy)} score ${best.score.toFixed(3)}` })
     const rank = picks.length > 1 ? `Best of ${picks.length} candidates` : 'Only candidate'
-    note(fx, o, false, 'entry_queued', M.msgEntryQueued(bot, best.symbol, best.strategy, best.score, regimeName(st.regime.state), rank, t, best.minScore), best.strategy)
+    note(fx, o, false, 'entry_queued', M.msgEntryQueued(bot, best.symbol, best.strategy, best.score, rank, t), best.strategy)
     dayLine(st, `${hhmm(t)} ENTRY signal ${best.symbol} ${M.strat(best.strategy)} score ${best.score.toFixed(2)}`)
   }
   report(bot, st, blocked, i, t, fx, o)
@@ -436,7 +382,6 @@ function report(bot: BotRow, st: BotState, blocked: Blocked[], i: number, t: num
     if (st.blockNotified[key] === undefined) { st.blockNotified[key] = i; fresh.push(b) }
   }
   if (!fresh.length) return
-  const rg = regimeName(st.regime.state)
   fx.events.push({ ts: o.now, kind: 'blocked', symbol: null, detail: fresh.slice(0, 10).map((b) => `${b.symbol} ${b.strategy} ${b.reason}`).join('; ') })
-  note(fx, o, false, 'blocked', M.msgBlocked(bot, fresh, rg, t))
+  note(fx, o, false, 'blocked', M.msgBlocked(bot, fresh, t))
 }
