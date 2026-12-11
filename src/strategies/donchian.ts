@@ -7,8 +7,7 @@ const DONCHIAN = 40
 const VOLUME_MULT = 1.5
 const VOLUME_CEIL = 5.0
 const EXTENSION_ATR = 2.0
-const STOP_ATR = P.risk.stopAtr
-const MAX_COST_R = 0.525 // fee + slippage must stay below this share of the 2 ATR risk unit
+const MAX_COST_R = 0.525 // fee + slippage must stay below this share of the configured stop risk unit
 const BREAKOUT_CAP_ATR = 1.0
 const VOLUME_CAP_RATIO = 3.0
 
@@ -28,7 +27,7 @@ function relativeStrength(row: StrategyContext['row'], universe: readonly Strate
 function costInR(row: StrategyContext['row']): number {
   const slip = slipFor(row.symbol, Number.isFinite(row.volumeUsdMedian) ? row.volumeUsdMedian : 0)
   const roundTrip = 2 * P.fee + slip * (1 + P.stopSlipMult)
-  const priceRisk = row.close > 0 ? (STOP_ATR * row.atr14) / row.close : 0
+  const priceRisk = row.close > 0 ? (P.risk.stopAtr * row.atr14) / row.close : 0
   const stopDistFrac = priceRisk + slip * P.stopSlipMult
   return stopDistFrac > 0 ? roundTrip / stopDistFrac : Infinity
 }
@@ -59,7 +58,7 @@ export const donchianStrategy: Strategy = {
     const score = 0.30 * comp.breakout + 0.20 * comp.volume + 0.25 * comp.efficiency + 0.25 * comp.relStrength
     return {
       score,
-      stopAtr: STOP_ATR,
+      stopAtr: P.risk.stopAtr,
       detail: `breakout ${((row.close - level) / row.atr14).toFixed(2)} ATR over the 40-bar high`,
     }
   },

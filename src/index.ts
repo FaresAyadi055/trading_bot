@@ -18,15 +18,19 @@ import { closeBotNow, executeAll, monitorTick, priceTick } from './live'
 import { currentPriceFeed, startPriceFeed } from './feed'
 import * as M from './messages'
 import { skipStaleBars } from './runner'
-import { HttpError, parseCreate, parseUniverseConfig, parseUpdate, parseWhen } from './validate'
+import { HttpError, parseCreate, parseRiskConfig, parseUniverseConfig, parseUpdate, parseWhen } from './validate'
 import {
   deselectSymbol, getUniverseMax, markUniverseBar, saveUniverse,
   setUniverseMax, universeRows, universeStatus,
 } from './universe_store'
+import { applyRiskSettings, RISK_STEP, riskConfig, setRiskConfig } from './risk_store'
 import { universeLooksBroken, universeSlotAt, type UniverseRow } from './universe'
 import { runWeeklyLossCheck } from './weekly'
 
 const app = new App()
+
+// Global risk settings (stop / take-profit ATR multiples) live in `meta`; load them before any bot runs.
+applyRiskSettings()
 
 // ---- worker wiring (Binance REST fetching lives in the worker) ----
 declare global { var __tbWorker: Worker | undefined }
@@ -226,6 +230,7 @@ app.get('/api/status', (c) => {
     feed: { symbols: currentPriceFeed()?.symbols() ?? [], health: currentPriceFeed()?.health() ?? 'down' },
     auth: c.auth, secure: isSecureRequest(c),
     universe: { selected: uni.selected.length, max: uni.maxAssets, candidates: uni.candidates, updatedAt: uni.updatedAt, updatedBar: uni.updatedBar, progress: getMeta('universe_progress'), error: getMeta('universe_error') },
+    risk: { ...riskConfig(), step: RISK_STEP },
     symbolsTracked: tracked, symbolsPulled: pulled, symbolsPaused: tracked.filter((s) => !pulled.includes(s)),
     workerLastCycle: Number(getMeta('worker_last_cycle') ?? 0) || null, workerError: getMeta('worker_error'),
     lastProcessedAt: Number(getMeta('last_processed_at') ?? 0) || null, candles: last, telegram: !!(config.telegramToken && config.telegramChatId),
@@ -244,6 +249,16 @@ app.put('/api/universe/config', async (c) => {
 app.post('/api/universe/refresh', (c) => {
   const started = refreshUniverse(true)
   return c.json({ started }, started ? 202 : 409)
+})
+/** Global risk settings: stop-loss and default take-profit, both in ATR multiples on a 0.5 grid. */
+app.get('/api/risk', (c) => c.json({ ...riskConfig(), step: RISK_STEP }))
+app.put('/api/risk', async (c) => {
+  const input = parseRiskConfig(await body(c))
+  const cur = riskConfig()
+  const stopAtr = input.stopAtr ?? cur.stopAtr
+  const tpAtr = input.tpAtr ?? cur.tpAtr
+  if (tpAtr < stopAtr) throw new HttpError(400, 'validation_failed', [{ path: 'tpAtr', message: 'must be greater than or equal to stopAtr' }])
+  return c.json({ ...setRiskConfig(stopAtr, tpAtr), step: RISK_STEP })
 })
 app.get('/api/capital', async (c) => {
   try { return c.json(await snapshot(c.query('fresh') === '1')) }

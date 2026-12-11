@@ -72,7 +72,7 @@ export interface BotRow {
   cash: number
   /** The strategy this bot evaluates for entries (see src/strategies). Open positions are managed regardless. */
   strategy: StrategyId
-  /** Take-profit as a percentage of entry capital; overwritten at every fill with the 3 ATR equivalent. */
+  /** Take-profit as a percentage of entry capital; overwritten at every fill with the global tpAtr equivalent. */
   tp_pct: number | null
   /** Optional: once maxUnrealizedR reaches P.risk.breakeven.atR, floor both stops at net breakeven. */
   breakeven: boolean

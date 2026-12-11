@@ -11,7 +11,6 @@ const EXTENSION_ATR = 2.5
 const RANGE_ATR = 2.5
 const CLOSE_STRENGTH = 0.70
 const VALID_BARS = 2
-const STOP_ATR = P.risk.stopAtr
 // Exchange tick sizes are unknown to the engine; 1 bp above the high is the "one tick" buffer used here.
 const TRIGGER_TICK = 0.0001
 
@@ -47,7 +46,7 @@ export const bollingerSqueezeStrategy: Strategy = {
       + 0.30 * clip01((closeStrength - 0.5) / 0.5)
     return {
       score,
-      stopAtr: STOP_ATR,
+      stopAtr: P.risk.stopAtr,
       entry: { trigger: row.high * (1 + TRIGGER_TICK), validBars: VALID_BARS },
       detail: `squeeze ${minBwPct.toFixed(0)}th pct, breakout ${breakoutAtr.toFixed(2)} ATR, vol ${series.volRel24[index]!.toFixed(2)}x`,
     }

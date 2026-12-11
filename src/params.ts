@@ -17,13 +17,13 @@ export const P = {
   },
   stopSlipMult: 5.0,
 
-  // ---- position risk (shared by every strategy) ----
+  // ---- position risk (shared by every strategy; editable from the dashboard Settings button) ----
   risk: {
-    /** Initial and resting stop distance (1R). */
+    /** Default initial/resting stop distance (1R). The global setting keeps `hardStopAtr` in sync. */
     stopAtr: 1.0,
     hardStopAtr: 1.0,
     trailAtr: 2.0,
-    /** Take-profit distance above the fill, fixed at every entry and stored as a percentage of entry capital. */
+    /** Default take-profit distance above the fill, stored as a percentage of entry capital at every fill. */
     tpAtr: 3.0,
     /**
      * Optional per bot: floor both stops at net breakeven once the trade is protected. Without a take-profit the arm

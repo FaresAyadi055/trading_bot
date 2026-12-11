@@ -85,9 +85,11 @@ bun run smoke               # end-to-end: app + worker against a mock Binance an
     3 ATR from its 6-bar high. Their bots therefore pull `BTCUSDT` even when it is not in the trading universe.
 - **Shared position risk.** Every entry commits the bot's whole cash allocation (the allocation is the risk budget);
   the worst-case stop distance (initial/hard stop + 5× stop slippage) defines the loss the position can take. The
-  engine always applies the 1 ATR initial/hard stop resting on the exchange, the 2 ATR close trail, the stagnation exit
-  at bar 24 if the trade never reached +1R, and the 48-bar time stop. The take-profit is fixed at 3 ATR above each
-  fill; stop-to-breakeven is a per-bot option.
+  engine always applies the configured initial/hard stop (default 1 ATR) resting on the exchange, the 2 ATR close trail,
+  the stagnation exit at bar 24 if the trade never reached +1R, and the 48-bar time stop. The take-profit is the
+  configured multiple above each fill (default 3 ATR); both values are global, editable from the dashboard
+  **Risk settings** button on a 0.5 ATR grid, and apply to every bot on its next entry. Stop-to-breakeven is a
+  per-bot option.
 - **No manual asset selection.** A dynamic universe filter (`src/universe.ts`) is rebuilt twice a day, at **00:00 and
   11:45 UTC**, using three layers: (1) eligibility from `exchangeInfo` plus Binance's public product metadata (TRADING,
   USDT quote, spot, no `Monitoring`- or `bStocks`-tagged, stable, leveraged or wrapped assets; `Seed` listings are
@@ -128,19 +130,25 @@ also has **+ add test capital** to credit fake USDT. Per bot: equity / P/L, posi
 analytics and the transaction log.
 
 **Capital allocation is the risk.** Every bot commits its entire cash balance on each entry — there is no separate
-risk-percentage budget or position cap. The capital allocated to a bot is therefore what is at stake: the initial stop
-(1 ATR initial / 1 ATR hard, plus the 5× stop-slippage stress) determines the
+risk-percentage budget or position cap. The capital allocated to a bot is therefore what is at stake: the configured stop
+(default 1 ATR initial / 1 ATR hard, plus the 5× stop-slippage stress) determines the
 actual worst-case loss of the trade. Only allocate capital that is meant to be fully exposed. The schema v9 upgrade
 removes the old per-bot override flag; existing bots keep their capital but switch to whole-cash entries.
 
-**Take-profit** (fixed at every entry): the engine overwrites the stored percentage on each fill so the net target sits
-exactly **3 ATR above the entry price** (the percentage is grossed up for the exit fee and slippage). The target is
-checked intrabar by the 1s websocket price feed (with the 15s REST monitor as the fallback) and again on every closed
-bar. The dashboard slider shows the last computed percentage; changing it only affects the current open trade until the
-next fill, when it is overwritten again. **The 3 ATR target also caps the stops:** the hard stop and the initial/trail
-reference are tightened so the worst-case loss (stop distance + the 5× stop-slippage stress) cannot exceed the TP's net
-profit — a minimum 1:1 payoff. Only a target smaller than the stop-slippage stress itself is rejected (the stop would
-sit at or above the fill).
+**Risk settings** (global): the dashboard **Risk settings** button next to **+ New bot** edits the stop loss and the
+default take-profit, both in ATR on a 0.5 ATR grid (0.5–20 ATR, take-profit ≥ stop). They are stored in the database
+(`meta.risk_stop_atr` / `meta.risk_tp_atr`) and applied to `P.risk` at boot and on save, so every bot uses them on its
+next entry. Open positions keep the stop and take-profit they were opened with until they close; the resting exchange
+stop is unaffected until the next entry.
+
+**Take-profit** (configured at every entry): the engine overwrites the stored percentage on each fill so the net target
+sits exactly **`tpAtr` ATR above the entry price** (default 3 ATR; the percentage is grossed up for the exit fee and
+slippage). The target is checked intrabar by the 1s websocket price feed (with the 15s REST monitor as the fallback) and
+again on every closed bar. The dashboard slider shows the last computed percentage; changing it only affects the current
+open trade until the next fill, when it is overwritten again (the global **Risk settings** value wins). **The target
+also caps the stops:** the hard stop and the initial/trail reference are tightened so the worst-case loss (stop distance
++ the 5× stop-slippage stress) cannot exceed the TP's net profit — a minimum 1:1 payoff. Only a target smaller than the
+stop-slippage stress itself is rejected (the stop would sit at or above the fill).
 
 **Stop-to-breakeven** (optional): when enabled, the bot floors both the close-based trail and the
 resting exchange stop at **net breakeven** (the exit price that returns the entry cost basis after the exit fee and

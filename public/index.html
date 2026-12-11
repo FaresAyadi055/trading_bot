@@ -268,7 +268,7 @@ function render(){
   const tot=bots.reduce((a,b)=>a+mark(b),0),cap=bots.reduce((a,b)=>a+b.initialCapital,0);
   el.innerHTML=`<header><h1>Trading bot <span class="badge ${status?.mode==='live'?'live':'test'}" title="${status?.mode==='live'?'real funds on Binance spot':'paper trading: real prices, simulated fills, no real funds'}">${status?status.mode.toUpperCase():'…'}</span></h1>
     <div class="row mut"><span>${[...new Set(bots.filter(b=>b.position).map(b=>b.position.symbol))].map(s=>`${s.replace('USDT','')} ${fmt(prices[s],prices[s]>=100?2:prices[s]>=1?4:8)}`).join(' · ')}</span></div>
-    <div class="row"><button class="pri" data-act="create">+ New bot</button><button data-act="logout">Sign out</button></div></header>
+    <div class="row"><button class="pri" data-act="create">+ New bot</button><button data-act="settings">Risk settings</button><button data-act="logout">Sign out</button></div></header>
   <main>
     <div class="card"><div class="row" style="justify-content:space-between"><strong>Profile</strong>
       <span class="mut">session cookie · ${esc(status?.strategy||'')} · schema v${esc(status?.schemaVersion||'')}</span></div>
@@ -279,6 +279,7 @@ function render(){
         <div><div class="k">Next 1h candle</div><div class="v" style="font-size:14px">${status?new Date(status.nextBarAt).toLocaleTimeString():'–'}</div></div>
         <div><div class="k">Last data cycle</div><div class="v" style="font-size:14px">${timeAgo(status?.workerLastCycle)}</div></div>
         <div><div class="k">Telegram</div><div class="v" style="font-size:14px">${status?.telegram?'on':'off'}</div></div>
+        <div><div class="k">Risk (all bots)</div><div class="v" style="font-size:14px">stop ${fmt(status?.risk?.stopAtr??1,1)} ATR · TP ${fmt(status?.risk?.tpAtr??3,1)} ATR</div></div>
         <div><div class="k">Assets pulled / tracked</div><div class="v" style="font-size:14px" title="pulled: ${esc((status?.symbolsPulled||[]).join(', '))}">${status?.symbolsPulled?.length??0} / ${status?.symbolsTracked?.length??0}</div></div>
       </div>${status?.workerError?`<div class="dn" style="margin-top:8px;font-size:12px">Last data error: ${esc(status.workerError)}</div>`:''}
     </div>
@@ -312,6 +313,20 @@ function wireTakeProfit(dlg, base, baseLabel){
   if(cap)cap.oninput=render;
   render();
 }
+// Global risk settings: a range + numeric twin on a 0.5 ATR grid. `id` is the range input; the number is `idn`.
+function wireAtr(dlg, id){
+  const r=dlg.querySelector('#'+id), n=dlg.querySelector('#'+id+'n'), v=dlg.querySelector('#'+id+'val');
+  if(!r||!n)return;
+  const render=()=>{
+    if(v)v.textContent=fmt(+r.value,1)+' ATR';
+    if(document.activeElement!==n)n.value=r.value;
+  };
+  r.oninput=()=>{n.value=r.value;render()};
+  n.oninput=()=>{const x=Number(n.value);if(Number.isFinite(x)){r.value=String(Math.min(+r.max,Math.max(+r.min,Math.round(x*2)/2)));render()}};
+  n.onchange=()=>{let x=Number(n.value);if(!Number.isFinite(x))x=+r.min;x=Math.max(+r.min,Math.min(+r.max,Math.round(x*2)/2));n.value=String(x);r.value=String(x);render()};
+  n.onkeydown=(e)=>{if(e.key==='Enter'){e.preventDefault();n.blur()}}; // Enter must not close the dialog before Save
+  render();
+}
 async function download(id){
   const r=await fetch('/api/bots/'+id+'/export',{credentials:'same-origin'});
   const url=URL.createObjectURL(await r.blob());const a=document.createElement('a');a.href=url;a.download='bot-'+id+'.json';a.click();URL.revokeObjectURL(url);
@@ -321,11 +336,25 @@ document.addEventListener('click',async(e)=>{
   const {act,id,type}=t.dataset,b=bots.find(x=>x.id===id);
   try{
     if(act==='logout'){stopPrices();await fetch('/api/session',{method:'DELETE',credentials:'same-origin'});authed=false;booted=true;render()}
+    else if(act==='settings'){
+      const r=status?.risk||{stopAtr:1,tpAtr:3};
+      modal(`<h3 style="margin-top:0">Risk settings <span class="mut" style="font-size:12px">all bots</span></h3>
+        <p class="mut" style="font-size:12px;margin-top:0">Apply to every bot on its next entry (0.5 ATR steps). Open positions keep the stop and take-profit they were opened with until they close. The take-profit percentage is recomputed from the ATR at each fill.</p>
+        <label>Stop loss — <span id="slval">${fmt(r.stopAtr,1)} ATR</span></label>
+        <input id="sl" type="range" min="0.5" max="20" step="0.5" value="${r.stopAtr}" style="width:100%">
+        <div class="row" style="gap:6px"><input id="sln" type="number" min="0.5" max="20" step="0.5" inputmode="decimal" value="${r.stopAtr}" style="width:96px" aria-label="Stop loss ATR"><span class="mut">ATR — initial stop and resting hard stop</span></div>
+        <label style="margin-top:16px">Default take-profit — <span id="tplval">${fmt(r.tpAtr,1)} ATR</span></label>
+        <input id="tpl" type="range" min="0.5" max="20" step="0.5" value="${r.tpAtr}" style="width:100%">
+        <div class="row" style="gap:6px"><input id="tpln" type="number" min="0.5" max="20" step="0.5" inputmode="decimal" value="${r.tpAtr}" style="width:96px" aria-label="Default take-profit ATR"><span class="mut">ATR — must be at least the stop</span></div>
+        <div class="mut" style="font-size:12px;margin-top:10px">Example: stop 1.0 ATR + take-profit 3.0 ATR = a 1:3 payoff before costs.</div>`,
+        ()=>api('PUT','/risk',{stopAtr:+dlg.querySelector('#sln').value,tpAtr:+dlg.querySelector('#tpln').value}),'Save',
+        ()=>{wireAtr(dlg,'sl');wireAtr(dlg,'tpl')});
+    }
     else if(act==='create')modal(`<h3 style="margin-top:0">New bot</h3><label>Name (optional)</label><input id="n" style="width:100%"><label>Strategy</label><select id="st" style="width:100%">${strategyOptions(Object.keys(status?.strategies||{})[0])}</select><label>Trading universe — the dynamic filter selects ${universe?.selected?.length??0} asset(s) right now; the bot follows it automatically (one trade at a time, best signal of the selected strategy wins)</label><label>Capital (USDT)${room()}</label><input id="c" type="number" min="1" step="0.01" inputmode="decimal" value="1000" style="width:100%">
-      <div class="mut" style="font-size:12px;margin-top:4px">Every entry commits the whole cash balance: the capital allocation is the risk budget. The initial stop is 1 ATR and the take-profit is 3 ATR from each fill, trailed on 1h closes.</div>
+      <div class="mut" style="font-size:12px;margin-top:4px">Every entry commits the whole cash balance: the capital allocation is the risk budget. The initial stop is ${fmt(status?.risk?.stopAtr??1,1)} ATR and the take-profit is ${fmt(status?.risk?.tpAtr??3,1)} ATR from each fill, trailed on 1h closes.</div>
       <div style="margin-top:14px;border-top:1px solid var(--line);padding-top:10px">
         <label style="display:flex;align-items:flex-start;gap:8px;cursor:pointer"><input id="be" type="checkbox" style="width:auto;margin-top:3px"><span><strong>Stop-to-breakeven</strong><br><span class="mut" style="font-size:12px">After +0.5R of unrealized profit (or 50% of the way to the take-profit when one is set), move both stops to net breakeven and let them trail up from there. Applies to an open trade too.</span></span></label>
-        <label style="display:flex;align-items:flex-start;gap:8px;cursor:pointer;margin-top:10px"><input id="nt" type="checkbox" style="width:auto;margin-top:3px"><span><strong>Disable trailing</strong><br><span class="mut" style="font-size:12px">Lock the stop at its initial 1 ATR level instead of trailing it on 1h closes. If stop-to-breakeven is enabled, the stop still moves to the net-breakeven floor. Applies to an open trade too; a stop that already trailed stays where it is.</span></span></label>
+        <label style="display:flex;align-items:flex-start;gap:8px;cursor:pointer;margin-top:10px"><input id="nt" type="checkbox" style="width:auto;margin-top:3px"><span><strong>Disable trailing</strong><br><span class="mut" style="font-size:12px">Lock the stop at its initial ${fmt(status?.risk?.stopAtr??1,1)} ATR level instead of trailing it on 1h closes. If stop-to-breakeven is enabled, the stop still moves to the net-breakeven floor. Applies to an open trade too; a stop that already trailed stays where it is.</span></span></label>
         <label style="display:flex;align-items:flex-start;gap:8px;cursor:pointer;margin-top:10px"><input id="nc" type="checkbox" style="width:auto;margin-top:3px"><span><strong>Disable cooldown</strong><br><span class="mut" style="font-size:12px">Skip the 6–48 bar pause after an exit, so the bot can re-enter on the next signal. Account-level protections (drawdown pause, rolling-loss cap) still apply.</span></span></label>
       </div>
       <div id="tpwrap" style="margin-top:14px;border-top:1px solid var(--line);padding-top:10px">
@@ -336,7 +365,7 @@ document.addEventListener('click',async(e)=>{
         <label style="margin-top:8px">Take-profit threshold — <span id="tpval">off</span></label>
         <input id="tp" type="range" min="0" max="200" step="0.5" value="0" style="width:100%">
         <div class="row" style="gap:6px"><input id="tpn" type="number" min="0" max="200" step="0.5" inputmode="decimal" value="0" style="width:96px" aria-label="Take-profit percent"><span class="mut">%</span><span class="mut" style="font-size:12px">Type a value for precise control.</span></div>
-        <div class="mut" style="font-size:12px">The engine overwrites this at every fill so the target is exactly 3 ATR above the entry. The value below is the last computed percentage (0 before the first fill). Base: current capital.</div>
+        <div class="mut" style="font-size:12px">The engine overwrites this at every fill so the target is exactly ${fmt(status?.risk?.tpAtr??3,1)} ATR above the entry. The value below is the last computed percentage (0 before the first fill). Base: current capital.</div>
       </div>
       `,
       ()=>api('POST','/bots',{name:dlg.querySelector('#n').value||undefined,strategy:dlg.querySelector('#st').value,capital:+dlg.querySelector('#c').value,takeProfitPct:+dlg.querySelector('#tp').value,breakeven:dlg.querySelector('#be').checked,noTrailing:dlg.querySelector('#nt').checked,noCooldown:dlg.querySelector('#nc').checked}),'Create',
@@ -350,7 +379,7 @@ document.addEventListener('click',async(e)=>{
     else if(act==='edit')modal(`<h3 style="margin-top:0">Edit ${esc(b.name)}</h3><label>Name</label><input id="n" value="${esc(b.name)}" style="width:100%"><label>Strategy</label><select id="st" style="width:100%">${strategyOptions(b.strategy)}</select><label>Capital base (USDT) — applied when flat; an increase must fit the unallocated capital${room()}</label><input id="c" type="number" min="1" step="0.01" inputmode="decimal" value="${b.initialCapital}" style="width:100%">
       <div style="margin-top:14px;border-top:1px solid var(--line);padding-top:10px">
         <label style="display:flex;align-items:flex-start;gap:8px;cursor:pointer"><input id="be" type="checkbox" style="width:auto;margin-top:3px" ${b.breakeven?'checked':''}><span><strong>Stop-to-breakeven</strong><br><span class="mut" style="font-size:12px">After +0.5R of unrealized profit (or 50% of the way to the take-profit when one is set), move both stops to net breakeven and let them trail up from there. Applies to an open trade too.</span></span></label>
-        <label style="display:flex;align-items:flex-start;gap:8px;cursor:pointer;margin-top:10px"><input id="nt" type="checkbox" style="width:auto;margin-top:3px" ${b.noTrailing?'checked':''}><span><strong>Disable trailing</strong><br><span class="mut" style="font-size:12px">Lock the stop at its initial 1 ATR level instead of trailing it on 1h closes. If stop-to-breakeven is enabled, the stop still moves to the net-breakeven floor. Applies to an open trade too; a stop that already trailed stays where it is.</span></span></label>
+        <label style="display:flex;align-items:flex-start;gap:8px;cursor:pointer;margin-top:10px"><input id="nt" type="checkbox" style="width:auto;margin-top:3px" ${b.noTrailing?'checked':''}><span><strong>Disable trailing</strong><br><span class="mut" style="font-size:12px">Lock the stop at its initial ${fmt(status?.risk?.stopAtr??1,1)} ATR level instead of trailing it on 1h closes. If stop-to-breakeven is enabled, the stop still moves to the net-breakeven floor. Applies to an open trade too; a stop that already trailed stays where it is.</span></span></label>
         <label style="display:flex;align-items:flex-start;gap:8px;cursor:pointer;margin-top:10px"><input id="nc" type="checkbox" style="width:auto;margin-top:3px" ${b.noCooldown?'checked':''}><span><strong>Disable cooldown</strong><br><span class="mut" style="font-size:12px">Skip the 6–48 bar pause after an exit, so the bot can re-enter on the next signal. Account-level protections (drawdown pause, rolling-loss cap) still apply.</span></span></label>
       </div>
       <div style="margin-top:14px;border-top:1px solid var(--line);padding-top:10px">
@@ -361,7 +390,7 @@ document.addEventListener('click',async(e)=>{
         <label style="margin-top:8px">Take-profit threshold — <span id="tpval">off</span></label>
         <input id="tp" type="range" min="0" max="200" step="0.5" value="${Math.round((b.takeProfitPct||0)*2)/2}" style="width:100%">
         <div class="row" style="gap:6px"><input id="tpn" type="number" min="0" max="200" step="0.5" inputmode="decimal" value="${Math.round((b.takeProfitPct||0)*2)/2}" style="width:96px" aria-label="Take-profit percent"><span class="mut">%</span><span class="mut" style="font-size:12px">Type a value for precise control.</span></div>
-        <div class="mut" style="font-size:12px">The engine overwrites this at every fill so the target is exactly 3 ATR above the entry. The value below is the last computed percentage (0 before the first fill). Base: <span id="tpbase">current cash</span>.</div>
+        <div class="mut" style="font-size:12px">The engine overwrites this at every fill so the target is exactly ${fmt(status?.risk?.tpAtr??3,1)} ATR above the entry. The value below is the last computed percentage (0 before the first fill). Base: <span id="tpbase">current cash</span>.</div>
       </div>
       `,
       ()=>{const body={name:dlg.querySelector('#n').value,strategy:dlg.querySelector('#st').value};const c=+dlg.querySelector('#c').value;if(c!==b.initialCapital)body.capital=c;body.breakeven=dlg.querySelector('#be').checked;body.noTrailing=dlg.querySelector('#nt').checked;body.noCooldown=dlg.querySelector('#nc').checked;body.takeProfitPct=+dlg.querySelector('#tp').value;return api('PATCH','/bots/'+id,body)},'Save',

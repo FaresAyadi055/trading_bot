@@ -27,7 +27,7 @@ function when(v: unknown, issues: Issue[]): When | undefined {
   return v as When
 }
 
-/** Take-profit percentage of entry capital, 0..200; every fill overwrites it with the 3 ATR equivalent. */
+/** Take-profit percentage of entry capital, 0..200; every fill overwrites it with the global tpAtr equivalent. */
 const TAKE_PROFIT_MAX_PCT = 200
 function takeProfitPct(v: unknown, issues: Issue[], path = 'takeProfitPct'): number | undefined {
   if (typeof v !== 'number' || !Number.isFinite(v) || v < 0 || v > TAKE_PROFIT_MAX_PCT) {
@@ -98,4 +98,27 @@ export function parseUniverseConfig(b: unknown): { maxAssets: number } {
   if (typeof n !== 'number' || !Number.isFinite(n) || !Number.isInteger(n) || n < 1 || n > 500)
     return invalid([{ path: 'maxAssets', message: 'must be an integer between 1 and 500' }])
   return { maxAssets: n }
+}
+
+/** Global risk settings: ATR multiples on a 0.5 grid. Partial bodies are allowed (the route merges them). */
+const RISK_MIN = 0.5
+const RISK_MAX = 20
+const RISK_STEP = 0.5
+function atrMultiple(v: unknown, path: string, issues: Issue[]): number | undefined {
+  if (typeof v !== 'number' || !Number.isFinite(v)) { issues.push({ path, message: 'must be a finite number of ATRs' }); return }
+  if (v < RISK_MIN || v > RISK_MAX) { issues.push({ path, message: `must be between ${RISK_MIN} and ${RISK_MAX} ATR` }); return }
+  const steps = v / RISK_STEP
+  if (Math.abs(steps - Math.round(steps)) > 1e-9) { issues.push({ path, message: `must be a multiple of ${RISK_STEP} ATR` }); return }
+  return v
+}
+export interface RiskConfigInput { stopAtr?: number; tpAtr?: number }
+export function parseRiskConfig(b: unknown): RiskConfigInput {
+  if (!isObj(b)) return invalid([{ path: '', message: 'body must be a JSON object' }])
+  const issues: Issue[] = []
+  const out: RiskConfigInput = {}
+  if (b.stopAtr !== undefined) out.stopAtr = atrMultiple(b.stopAtr, 'stopAtr', issues)
+  if (b.tpAtr !== undefined) out.tpAtr = atrMultiple(b.tpAtr, 'tpAtr', issues)
+  if (b.stopAtr === undefined && b.tpAtr === undefined) issues.push({ path: '', message: 'stopAtr or tpAtr is required' })
+  if (issues.length) invalid(issues)
+  return out
 }

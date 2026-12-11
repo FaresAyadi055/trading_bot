@@ -52,9 +52,9 @@ components:
         entryFill: { type: number }
         qty: { type: number }
         notional: { type: number }
-        initialStop: { type: number, description: 'entry - 2 ATR (capped by the take-profit when one is set)' }
+        initialStop: { type: number, description: 'entry - stopAtr × ATR (global setting, default 1 ATR; capped by the take-profit)' }
         stop: { type: number, description: 'current stop (highest close - 2 ATR, never loosened; stays at the initial level when trailing is disabled)' }
-        hardStop: { type: number, description: 'entry - 2 ATR (capped by the take-profit when one is set)' }
+        hardStop: { type: number, description: 'entry - stopAtr × ATR (global setting, default 1 ATR; capped by the take-profit)' }
         restingStop: { type: number, description: 'order resting on the exchange: max(hardStop, stop) — the same level as the software trail' }
         stopOrderId: { type: string, nullable: true, description: exchange id of the resting stop order }
         stopOrderPlaced: { type: boolean, nullable: true }
@@ -71,7 +71,7 @@ components:
         status: { type: string, enum: [active, inactive] }
         strategy: { $ref: '#/components/schemas/Strategy' }
         strategyName: { type: string, description: 'display name of the entry strategy, or the id when it is no longer registered' }
-        takeProfitPct: { type: number, nullable: true, description: 'take-profit as a percentage of entry capital; overwritten at every fill with the exact equivalent of 3 ATR above the entry' }
+        takeProfitPct: { type: number, nullable: true, description: 'take-profit as a percentage of entry capital; overwritten at every fill with the exact equivalent of the global tpAtr (default 3 ATR) above the entry' }
         takeProfitPrice: { type: number, nullable: true, description: 'take-profit trigger price of the open position (null when flat)' }
         breakeven: { type: boolean, description: 'optional stop-to-breakeven: after +0.5R of unrealized profit (or 50% of the distance to the TP when one is set), floor both stops at net breakeven, then trail up' }
         breakevenArmed: { type: boolean, description: 'true when the open position has reached the breakeven trigger and the stops are floored at net breakeven' }
@@ -237,6 +237,7 @@ paths:
         `feed` (the 1s kline websocket: subscribed `symbols` while a position is open, `health`), `universe`
         (selection size, max, candidates, last refresh, scan progress, last error)
         `strategy` (build tag) and `strategies` (registered strategy ids → display names, used by the create/edit dropdown).
+        `risk` (global risk settings: `stopAtr`, `tpAtr`, `step`, editable via `/api/risk`).
         Live-version fields: `mode` (`live`|`test`), `exchange` (execution backend),
         `executionBase`, `auth` and `secure`. `tunnel` (when `TUNNEL=true`) reports the cloudflared supervisor:
         `state` (`starting`|`up`|`down`|`stopped`), the current public `url`, `restarts` and `lastExitCode`. There is no
@@ -298,6 +299,49 @@ paths:
         '409':
           description: A scan is already running
           content: { application/json: { schema: { type: object, properties: { started: { type: boolean } } } } }
+  /api/risk:
+    get:
+      summary: Global risk settings (stop loss and default take-profit, in ATR)
+      responses:
+        '200':
+          description: Current settings
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  stopAtr: { type: number, description: 'initial and resting hard stop distance in ATR (default 1.0)' }
+                  tpAtr: { type: number, description: 'default take-profit distance above each fill in ATR (default 3.0)' }
+                  step: { type: number, description: 'the 0.5 ATR grid every value is quantized to' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+    put:
+      summary: Set the stop loss and/or default take-profit for all bots
+      description: |
+        Values are ATR multiples on a 0.5 grid (0.5–20), and `tpAtr` must be >= `stopAtr`. Stored in `meta`
+        (`risk_stop_atr` / `risk_tp_atr`) and applied to `P.risk` immediately, so every bot uses them on its next entry.
+        Open positions keep the stop and take-profit they were opened with until they close. A partial body is allowed.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                stopAtr: { type: number, minimum: 0.5, maximum: 20, multipleOf: 0.5 }
+                tpAtr: { type: number, minimum: 0.5, maximum: 20, multipleOf: 0.5 }
+      responses:
+        '200':
+          description: Saved
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  stopAtr: { type: number }
+                  tpAtr: { type: number }
+                  step: { type: number }
+        '400': { $ref: '#/components/responses/Invalid' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
   /api/capital:
     get:
       summary: Account capital vs bot sub-allocations (allocated / unallocated, drift check)
@@ -356,7 +400,7 @@ paths:
                 strategy: { $ref: '#/components/schemas/Strategy' }
                 capital: { type: number, exclusiveMinimum: 0, description: 'USDT allocation; it is the risk budget and every entry commits the whole cash balance' }
                 active: { type: boolean, default: true }
-                takeProfitPct: { type: number, minimum: 0, maximum: 200, description: 'take-profit percentage of entry capital; it is replaced at every fill by the exact equivalent of 3 ATR above the entry' }
+                takeProfitPct: { type: number, minimum: 0, maximum: 200, description: 'take-profit percentage of entry capital; it is replaced at every fill by the exact equivalent of the global tpAtr (default 3 ATR) above the entry' }
                 breakeven: { type: boolean, default: false, description: 'optional: floor both stops at net breakeven after +0.5R of unrealized profit (or 50% of the TP distance), then trail up' }
                 noTrailing: { type: boolean, default: false, description: 'optional: lock the stop at its initial level instead of trailing it; the breakeven floor (if enabled) still applies' }
                 noCooldown: { type: boolean, default: false, description: 'optional: skip the post-exit cooldown so the bot can re-enter on the next signal' }
@@ -389,7 +433,7 @@ paths:
                 name: { type: string }
                 strategy: { $ref: '#/components/schemas/Strategy' }
                 capital: { type: number }
-                takeProfitPct: { type: number, nullable: true, minimum: 0, maximum: 200, description: 'sets the open trade take-profit until the next fill, which overwrites it with the 3 ATR target' }
+                takeProfitPct: { type: number, nullable: true, minimum: 0, maximum: 200, description: 'sets the open trade take-profit until the next fill, which overwrites it with the global tpAtr target' }
                 breakeven: { type: boolean, description: 'enable/disable the stop-to-breakeven floor; applies to an open trade too' }
                 noTrailing: { type: boolean, description: 'enable/disable the ATR trailing stop (a stop that already trailed stays where it is); the breakeven floor still applies' }
                 noCooldown: { type: boolean, description: 'enable/disable the post-exit cooldown; disabling it also releases an active cooldown immediately' }

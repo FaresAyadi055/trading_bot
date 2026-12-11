@@ -11,7 +11,6 @@ const FLUSH_BW_PCT_MIN = 40
 const ROOM_R = 1.0
 const SLOPE_LOOKBACK = 24
 const SLOPE_MIN_ATR = -1.0
-const STOP_ATR = P.risk.stopAtr
 
 /** The most recent flush bar inside the lookback window, or -1. */
 function flushBar(ctx: StrategyContext, index: number): number {
@@ -48,16 +47,16 @@ export const bollingerReclaimStrategy: Strategy = {
     if (!(row.close > row.ema200 || midSlope >= SLOPE_MIN_ATR * atr)) return null
     // 6. Room to run: the mid-band (the natural magnet) must be at least 1R above the entry reference.
     const room = mid - row.close
-    if (!(room >= ROOM_R * STOP_ATR * atr)) return null
+    if (!(room >= ROOM_R * P.risk.stopAtr * atr)) return null
 
     const reclaimStrength = clip01((row.close - lower) / (series.bbUpper[index]! - lower))
     const score = 0.40 * reclaimStrength
       + 0.30 * clip01((series.volRel24[flush]! - 1) / 3)
-      + 0.30 * clip01(room / (2 * STOP_ATR * atr))
+      + 0.30 * clip01(room / (2 * P.risk.stopAtr * atr))
     return {
       score,
-      stopAtr: STOP_ATR,
-      detail: `reclaim of a ${series.volRel24[flush]!.toFixed(1)}x flush (${series.bbBwPct[flush]!.toFixed(0)}th pct), room ${(room / (STOP_ATR * atr)).toFixed(2)}R`,
+      stopAtr: P.risk.stopAtr,
+      detail: `reclaim of a ${series.volRel24[flush]!.toFixed(1)}x flush (${series.bbBwPct[flush]!.toFixed(0)}th pct), room ${(room / (P.risk.stopAtr * atr)).toFixed(2)}R`,
     }
   },
 }

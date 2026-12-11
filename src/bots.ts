@@ -161,7 +161,7 @@ export function createBot(input: CreateInput, free?: number): BotRow {
     fx.events.push({ ts: now, kind: 'created', symbol: null, detail: `universe ${bot.assets.length} asset(s) capital ${bot.cash}` })
     if (bot.status === 'active') {
       const strategyLine = `Strategy: ${M.strat(bot.strategy)}`
-      fx.notes.push({ kind: 'lifecycle', text: M.msgLifecycle('🤖', 'BOT STARTED', bot, `Dynamic universe: ${bot.assets.length} asset(s)\nCapital ${M.fmt(bot.cash)} USDT · ${strategyLine}\nWhole cash per entry (the capital allocation is the risk budget)\nTake-profit: fixed at 3 ATR from each fill${bot.breakeven ? `\nStop-to-breakeven: on (+${M.fmt(P.risk.breakeven.atR, 1)}R -> net breakeven)` : ''}${bot.no_trailing ? '\nTrailing: disabled (stop stays at the initial level; the breakeven floor still applies when on)' : ''}${bot.no_cooldown ? '\nCooldown: disabled' : ''}`) })
+      fx.notes.push({ kind: 'lifecycle', text: M.msgLifecycle('🤖', 'BOT STARTED', bot, `Dynamic universe: ${bot.assets.length} asset(s)\nCapital ${M.fmt(bot.cash)} USDT · ${strategyLine}\nWhole cash per entry (the capital allocation is the risk budget)\nStop: ${M.fmt(P.risk.stopAtr, 1)} ATR · take-profit: ${M.fmt(P.risk.tpAtr, 1)} ATR from each fill${bot.breakeven ? `\nStop-to-breakeven: on (+${M.fmt(P.risk.breakeven.atR, 1)}R -> net breakeven)` : ''}${bot.no_trailing ? '\nTrailing: disabled (stop stays at the initial level; the breakeven floor still applies when on)' : ''}${bot.no_cooldown ? '\nCooldown: disabled' : ''}`) })
     }
     writeFx(bot.id, fx)
   })

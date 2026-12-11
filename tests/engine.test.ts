@@ -32,7 +32,7 @@ beforeAll(async () => {
     bots: await import('../src/bots'), runner: await import('../src/runner'), db: (await import('../src/db')).db,
     ind: await import('../src/indicators'), v: await import('../src/validate'),
     sym: await import('../src/symbols'), feat: await import('../src/features'), engine: await import('../src/engine'),
-    types: await import('../src/types'), strategies: await import('../src/strategies'),
+    types: await import('../src/types'), strategies: await import('../src/strategies'), params: await import('../src/params'),
   }
 })
 
@@ -667,4 +667,29 @@ test('entry overwrites the take-profit with the exact 3 ATR percentage', async (
     expect(bot.tp_pct).not.toBe(99)
     expect(m.engine.takeProfitPrice(bot, st.position!)).toBeCloseTo(st.position!.entryFill + 3 * 2, 8)
   } finally { off() }
+})
+
+test('risk settings: configurable stop and take-profit ATR multiples drive new entries', () => {
+  select(['BTCUSDT'])
+  const { P } = m.params
+  const saved = { stop: P.risk.stopAtr, hard: P.risk.hardStopAtr, tp: P.risk.tpAtr }
+  try {
+    P.risk.stopAtr = 2
+    P.risk.hardStopAtr = 2
+    P.risk.tpAtr = 4
+    const bot = m.bots.createBot({ name: 'cfg', capital: 100 })
+    const pend: any = { kind: 'entry', symbol: 'BTCUSDT', strategy: 'A', queuedBar: 1, atr: 1, stopAtr: 2, slip: 0.0005 }
+    const z = m.engine.sizeEntry(bot, pend, 100)
+    expect(z.ok).toBe(true)
+    if (!z.ok) return
+    expect(z.stop).toBeCloseTo(98, 10)
+    expect(z.hard).toBeCloseTo(98, 10)
+    const pct = m.engine.entryTakeProfitPct(100, 1, 100, 1, 0.0005)
+    const pos: any = { notional: 100, qty: 1, entryFill: 100, slip: 0.0005 }
+    expect(m.engine.takeProfitPrice({ tp_pct: pct } as any, pos)).toBeCloseTo(104, 10)
+  } finally {
+    P.risk.stopAtr = saved.stop
+    P.risk.hardStopAtr = saved.hard
+    P.risk.tpAtr = saved.tp
+  }
 })
