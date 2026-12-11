@@ -18,8 +18,8 @@ export const strat = (s: string | null | undefined) => {
 export const barLabel = (t: number) => new Date(t).toISOString().slice(0, 16).replace('T', ' ') + ' UTC'
 export const head = (icon: string, title: string, b: Pick<BotRow, 'id' | 'name'>) => `${icon} ${title} | bot ${b.id} (${b.name})`
 
-export const msgEntryQueued = (b: BotRow, symbol: string, s: string, score: number, rank: string, t: number) =>
-  `${head('📥', 'ENTRY SIGNAL', b)}\n${symbol} · strategy ${strat(s)} · score ${fmt(score)}\nFills at the next ${BAR_LABEL} open\n${rank}\nDecision bar ${barLabel(t)}`
+export const msgEntryQueued = (b: BotRow, symbol: string, s: string, score: number, rank: string, t: number, trigger?: number, validBars?: number) =>
+  `${head('📥', 'ENTRY SIGNAL', b)}\n${symbol} · strategy ${strat(s)} · score ${fmt(score)}\n${trigger != null ? `Buy-stop ${px(trigger)} · valid ${validBars ?? 2} bars` : `Fills at the next ${BAR_LABEL} open`}\n${rank}\nDecision bar ${barLabel(t)}`
 
 export const msgBuy = (b: BotRow, symbol: string, s: string, price: number, qty: number, notional: number, stop: number, hard: number, cash: number, t: number) =>
   `${head('🟢', 'BUY', b)}\n${symbol} @ ${px(price)} · qty ${fmt(qty, 6)} · ${fmt(notional)} USDT\nStrategy: ${strat(s)}\nInitial stop ${px(stop)} · resting hard stop ${px(hard)} · cash left ${fmt(cash)}\nBar ${barLabel(t)}`

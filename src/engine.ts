@@ -1,13 +1,13 @@
 // Per-bar bot engine: pipeline
 //   1 market features (provided by the caller) -> 2 pause expiry / cooldown -> 3 pending order at the bar open
-//   -> 4 manage the position -> 5 scan registered strategies for entries -> 6 bookkeeping.
+//   -> 4 manage the position -> 5 scan the bot's selected strategy for entries -> 6 bookkeeping.
 // Position risk (stop-loss, trail, take-profit, time/stagnation exits) is shared; entry signals are plug-ins.
 import { BARS_PER_DAY, barIndex } from './time'
-import type { Row } from './features'
+import type { Row, Series } from './features'
 import * as M from './messages'
 import { P, slipFor } from './params'
-import { strategies } from './strategies'
-import type { Blocked, BlockReason, StrategyPick } from './strategies/types'
+import { getStrategy } from './strategies'
+import type { Blocked, BlockReason, MarketContext, StrategyPick } from './strategies/types'
 import type { BotRow, BotState, DayLog, Fx, Position } from './types'
 
 const DAY_LINES_MAX = 40
@@ -26,6 +26,10 @@ const hhmm = (t: number) => new Date(t).toISOString().slice(11, 16)
 /** `live`: the engine only DECIDES (pending orders / exitNow); src/live.ts places the real order and books the actual fill. */
 export interface StepOpts {
   now: number; fresh: boolean; live?: boolean
+  /** Feature series lookup, so strategies can read history. Missing in some direct-engine tests. */
+  series?: (symbol: string) => Series | null
+  /** BTC context for strategies that declare `requiresMarket`. */
+  market?: MarketContext | null
 }
 /** An executed order as reported by the exchange layer. */
 export interface RealFill { qty: number; usdt: number; feeUsdt: number; orderRef: string }
@@ -176,12 +180,13 @@ function openPosition(bot: BotRow, st: BotState, fx: Fx, o: StepOpts, t: number,
   dayLine(st, `${hhmm(t)} BUY ${pend.symbol} ${M.strat(pend.strategy)} @ ${M.px(p.fill)} (${M.fmt(p.notional)} USDT)`)
 }
 
-function fillEntry(bot: BotRow, st: BotState, fx: Fx, o: StepOpts, t: number, row: Row | undefined) {
+function fillEntry(bot: BotRow, st: BotState, fx: Fx, o: StepOpts, t: number, row: Row | undefined, refPrice?: number) {
   const pend = st.pending!
   st.pending = null
   if (!row || !Number.isFinite(row.open) || row.open <= 0) return rejectEntry(bot, st, fx, o, t, pend, 'no candle for the fill bar; entry dropped')
   const slip = pend.slip ?? slipFor(pend.symbol, row.volumeUsdMedian)
-  const fill = row.open * (1 + slip)
+  const ref = refPrice != null && Number.isFinite(refPrice) ? refPrice : row.open
+  const fill = ref * (1 + slip)
   const z = sizeEntry(bot, pend, fill)
   if (!z.ok) return rejectEntry(bot, st, fx, o, t, pend, z.why)
   const qty = (z.notional - z.notional * P.fee) / fill
@@ -309,7 +314,25 @@ export function stepBot(bot: BotRow, st: BotState, rows: Map<string, Row>, t: nu
   if (st.pending) {
     const pend = st.pending
     if (pend.kind === 'entry') {
-      if (o.live) { // live entries are executed by src/live.ts at the real open; one that is still pending now has expired
+      const expiry = pend.expiresBar ?? pend.queuedBar + 2
+      if (pend.trigger != null) {
+        // Stop-entry: fills at max(open, trigger) while it is valid, otherwise it expires after `validBars`.
+        if (o.live) {
+          // live.ts watches the feed and buys when the trigger is crossed; here we only enforce the expiry
+          if (i > expiry) {
+            st.pending = null
+            rejectEntry(bot, st, fx, o, t, pend, 'trigger not reached before expiry; entry dropped', 'entry_expired')
+          }
+        } else if (i > expiry) {
+          st.pending = null
+          rejectEntry(bot, st, fx, o, t, pend, 'trigger not reached before expiry; entry dropped', 'entry_expired')
+        } else {
+          const row = rows.get(pend.symbol)
+          if (row && Number.isFinite(row.open) && (row.open >= pend.trigger || row.high >= pend.trigger)) {
+            fillEntry(bot, st, fx, o, t, row, Math.max(row.open, pend.trigger))
+          }
+        }
+      } else if (o.live) { // live entries are executed by src/live.ts at the real open; one that is still pending now has expired
         st.pending = null
         rejectEntry(bot, st, fx, o, t, pend, 'entry not executed in time; dropped', 'entry_expired')
       } else fillEntry(bot, st, fx, o, t, rows.get(pend.symbol))
@@ -329,8 +352,8 @@ export function stepBot(bot: BotRow, st: BotState, rows: Map<string, Row>, t: nu
 }
 
 function scan(bot: BotRow, st: BotState, live: Row[], i: number, t: number, fx: Fx, o: StepOpts) {
-  const registered = strategies()
-  if (!registered.length) return // no strategies registered -> the bot only manages existing positions
+  const strategy = getStrategy(bot.strategy)
+  if (!strategy) return // removed/unregistered strategy -> the bot only manages existing positions
   const weekR = st.closedR.reduce((a, x) => a + x.r, 0)
   const block: BlockReason | null =
     st.pauseUntil != null ? 'drawdown_pause'
@@ -340,19 +363,25 @@ function scan(bot: BotRow, st: BotState, live: Row[], i: number, t: number, fx: 
   const blocked: Blocked[] = []
   const picks: StrategyPick[] = []
 
-  for (const strategy of registered) {
-    for (const r of live) {
-      const signal = strategy.evaluate({ row: r, universe: live })
-      if (!signal) continue
-      inc(st.day.signals, strategy.id)
-      if (block) { blocked.push({ symbol: r.symbol, strategy: strategy.id, reason: block, detail: '' }); continue }
-      picks.push({
-        symbol: r.symbol, strategy: strategy.id, score: signal.score ?? 0,
-        stopAtr: signal.stopAtr ?? P.risk.stopAtr, atr: r.atr14,
-        slip: slipFor(r.symbol, Number.isFinite(r.volumeUsdMedian) ? r.volumeUsdMedian : 0),
-        volumeUsdMedian: Number.isFinite(r.volumeUsdMedian) ? r.volumeUsdMedian : 0,
-      })
+  for (const r of live) {
+    const series = o.series?.(r.symbol) ?? undefined
+    const index = series?.idx.get(r.t)
+    const signal = strategy.evaluate({ row: r, universe: live, series, index, market: o.market ?? null })
+    if (!signal) continue
+    inc(st.day.signals, strategy.id)
+    if (signal.blocked) {
+      blocked.push({ symbol: r.symbol, strategy: strategy.id, reason: signal.blocked.reason, detail: signal.blocked.detail })
+      continue
     }
+    if (block) { blocked.push({ symbol: r.symbol, strategy: strategy.id, reason: block, detail: '' }); continue }
+    picks.push({
+      symbol: r.symbol, strategy: strategy.id, score: signal.score ?? 0,
+      stopAtr: signal.stopAtr ?? P.risk.stopAtr, atr: r.atr14,
+      slip: slipFor(r.symbol, Number.isFinite(r.volumeUsdMedian) ? r.volumeUsdMedian : 0),
+      volumeUsdMedian: Number.isFinite(r.volumeUsdMedian) ? r.volumeUsdMedian : 0,
+      trigger: signal.entry?.trigger,
+      validBars: signal.entry?.validBars,
+    })
   }
 
   picks.sort((a, b) => b.score - a.score || b.volumeUsdMedian - a.volumeUsdMedian
@@ -361,11 +390,16 @@ function scan(bot: BotRow, st: BotState, live: Row[], i: number, t: number, fx: 
   const best = picks[0]
   for (const p of picks.slice(1)) blocked.push({ symbol: p.symbol, strategy: p.strategy, reason: 'slot_taken', detail: `${best!.symbol} ${M.strat(best!.strategy)} scored ${best!.score.toFixed(2)} vs ${p.score.toFixed(2)}` })
   if (best) {
-    st.pending = { kind: 'entry', symbol: best.symbol, strategy: best.strategy, queuedBar: i, score: best.score, atr: best.atr, stopAtr: best.stopAtr, slip: best.slip }
+    const validBars = Math.max(1, best.validBars ?? 2)
+    st.pending = {
+      kind: 'entry', symbol: best.symbol, strategy: best.strategy, queuedBar: i, score: best.score,
+      atr: best.atr, stopAtr: best.stopAtr, slip: best.slip,
+      ...(best.trigger != null ? { trigger: best.trigger, expiresBar: i + validBars } : {}),
+    }
     inc(st.counters, 'queued')
     fx.events.push({ ts: o.now, kind: 'entry_queued', symbol: best.symbol, detail: `${M.strat(best.strategy)} score ${best.score.toFixed(3)}` })
     const rank = picks.length > 1 ? `Best of ${picks.length} candidates` : 'Only candidate'
-    note(fx, o, false, 'entry_queued', M.msgEntryQueued(bot, best.symbol, best.strategy, best.score, rank, t), best.strategy)
+    note(fx, o, false, 'entry_queued', M.msgEntryQueued(bot, best.symbol, best.strategy, best.score, rank, t, best.trigger, validBars), best.strategy)
     dayLine(st, `${hhmm(t)} ENTRY signal ${best.symbol} ${M.strat(best.strategy)} score ${best.score.toFixed(2)}`)
   }
   report(bot, st, blocked, i, t, fx, o)

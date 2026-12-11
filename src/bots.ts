@@ -5,7 +5,7 @@ import { config } from './config'
 import { closePosition, newBotState, newDay, takeProfitPrice } from './engine'
 import * as M from './messages'
 import { P } from './params'
-import { getStrategy, strategyCatalog, strategyName } from './strategies'
+import { getStrategy, strategyName } from './strategies'
 import { rt } from './runtime'
 import { assertAllocatable, assertBacked, recentFree } from './capital'
 import { selectedUniverse } from './universe_store'
@@ -17,15 +17,16 @@ export { HttpError }
 
 // ---------- persistence helpers ----------
 /** Fill fields added after v3 so an old bot_state row can be read safely. */
-function normalizeState(raw: any): BotState {
+function normalizeState(raw: any, botStrategy?: string): BotState {
   const st = raw as BotState
-  // Fields from the old built-in strategy are ignored; a pending ENTRY whose strategy is not registered is dropped.
+  // Fields from the old built-in strategy are ignored; a pending ENTRY whose strategy is not registered (or no
+  // longer matches the bot's selected strategy) is dropped.
   delete (st as any).frozenUntil
   delete (st as any).rHistory
   delete (st as any).regime
   if (!st.day) st.day = newDay(0)
   if (!st.day.signals || typeof st.day.signals !== 'object') st.day.signals = {}
-  if (st.pending?.kind === 'entry' && !getStrategy(st.pending.strategy)) st.pending = null
+  if (st.pending?.kind === 'entry' && (!getStrategy(st.pending.strategy) || (botStrategy != null && st.pending.strategy !== botStrategy))) st.pending = null
   if (st.position) {
     const p = st.position
     p.slip ??= P.slip.mid
@@ -39,6 +40,7 @@ function normalizeState(raw: any): BotState {
 const parseBot = (r: any): BotRow => ({
   ...r,
   assets: JSON.parse(r.assets),
+  strategy: typeof r.strategy === 'string' && r.strategy ? r.strategy : 'donchian',
   tp_pct: r.tp_pct == null || !(Number(r.tp_pct) > 0) ? null : Number(r.tp_pct),
   breakeven: !!r.breakeven,
   no_trailing: !!r.no_trailing,
@@ -53,14 +55,15 @@ export const listBots = (): BotRow[] => db.query('SELECT * FROM bots ORDER BY cr
 
 export function saveBot(b: BotRow) {
   b.updated_at = Date.now()
-  db.query('UPDATE bots SET name=?, assets=?, initial_capital=?, cash=?, tp_pct=?, breakeven=?, no_trailing=?, no_cooldown=?, status=?, pending_action=?, updated_at=? WHERE id=?')
-    .run(b.name, JSON.stringify(b.assets), b.initial_capital, b.cash, b.tp_pct ?? null, b.breakeven ? 1 : 0, b.no_trailing ? 1 : 0, b.no_cooldown ? 1 : 0, b.status, b.pending_action.length ? JSON.stringify(b.pending_action) : null, b.updated_at, b.id)
+  db.query('UPDATE bots SET name=?, assets=?, initial_capital=?, cash=?, strategy=?, tp_pct=?, breakeven=?, no_trailing=?, no_cooldown=?, status=?, pending_action=?, updated_at=? WHERE id=?')
+    .run(b.name, JSON.stringify(b.assets), b.initial_capital, b.cash, b.strategy, b.tp_pct ?? null, b.breakeven ? 1 : 0, b.no_trailing ? 1 : 0, b.no_cooldown ? 1 : 0, b.status, b.pending_action.length ? JSON.stringify(b.pending_action) : null, b.updated_at, b.id)
 }
 export interface Loaded { st: BotState; last: number | null }
 export function loadState(botId: string): Loaded {
   const r = db.query('SELECT last_processed_bar, state FROM bot_state WHERE bot_id=?').get(botId) as { last_processed_bar: number | null; state: string } | null
-  if (!r) return { st: newBotState(getBot(botId)?.cash ?? 0), last: null }
-  return { st: normalizeState(JSON.parse(r.state)), last: r.last_processed_bar }
+  const bot = getBot(botId)
+  if (!r) return { st: newBotState(bot?.cash ?? 0), last: null }
+  return { st: normalizeState(JSON.parse(r.state), bot?.strategy), last: r.last_processed_bar }
 }
 export function saveState(botId: string, st: BotState, last: number | null) {
   db.query(`INSERT INTO bot_state(bot_id,last_processed_bar,state) VALUES(?,?,?)
@@ -95,15 +98,25 @@ export const trackSet = (bot: BotRow, st: BotState): string[] => { const l = loc
  * Symbols the worker must pull from Binance. An asset is pulled only if at least one ACTIVE bot listens to it,
  * and a bot that is in a trade (or has an order pending) contributes only the asset it is trading.
  */
+const strategyNeedsMarket = (b: BotRow) => getStrategy(b.strategy)?.requiresMarket === true
+
 export function neededSymbols(): string[] {
   const out = new Set<string>()
-  for (const b of listBots()) if (b.status === 'active') for (const s of trackSet(b, loadState(b.id).st)) out.add(s)
+  for (const b of listBots()) {
+    if (b.status !== 'active') continue
+    if (strategyNeedsMarket(b)) out.add(P.anchorSymbol)
+    for (const s of trackSet(b, loadState(b.id).st)) out.add(s)
+  }
   return [...out].sort()
 }
-/** Symbols whose stored candles/features are kept: the selected universe plus any active bot's assets. */
+/** Symbols whose stored candles/features are kept: the selected universe, any active bot's assets and the BTC anchor. */
 export const referencedSymbols = (): Set<string> => {
   const out = new Set(selectedUniverse())
-  for (const b of listBots()) if (b.status === 'active') for (const s of b.assets) out.add(s)
+  for (const b of listBots()) {
+    if (b.status !== 'active') continue
+    if (strategyNeedsMarket(b)) out.add(P.anchorSymbol)
+    for (const s of b.assets) out.add(s)
+  }
   return out
 }
 
@@ -128,8 +141,10 @@ export function createBot(input: CreateInput, free?: number): BotRow {
   }
   const now = Date.now()
   const assets = selectedUniverse()
+  const strategy = input.strategy?.trim() || 'donchian'
+  if (!getStrategy(strategy)) throw new HttpError(400, 'validation_failed', [{ path: 'strategy', message: `unknown strategy "${strategy}"` }])
   const bot: BotRow = {
-    id: randomBytes(4).toString('hex'), name: input.name ?? '', assets, initial_capital: input.capital, cash: input.capital,
+    id: randomBytes(4).toString('hex'), name: input.name ?? '', assets, initial_capital: input.capital, cash: input.capital, strategy,
     tp_pct: input.takeProfitPct && input.takeProfitPct > 0 ? input.takeProfitPct : null,
     breakeven: input.breakeven === true,
     no_trailing: input.noTrailing === true,
@@ -139,14 +154,13 @@ export function createBot(input: CreateInput, free?: number): BotRow {
   if (!bot.name) bot.name = `bot-${bot.id}`
   const live = lastClosedBar(now) // live from the next closed bar, no historical backfill
   tx(() => {
-    db.query('INSERT INTO bots(id,name,assets,initial_capital,cash,tp_pct,breakeven,no_trailing,no_cooldown,status,pending_action,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,NULL,?,?)')
-      .run(bot.id, bot.name, JSON.stringify(bot.assets), bot.initial_capital, bot.cash, bot.tp_pct ?? null, bot.breakeven ? 1 : 0, bot.no_trailing ? 1 : 0, bot.no_cooldown ? 1 : 0, bot.status, now, now)
+    db.query('INSERT INTO bots(id,name,assets,initial_capital,cash,strategy,tp_pct,breakeven,no_trailing,no_cooldown,status,pending_action,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,NULL,?,?)')
+      .run(bot.id, bot.name, JSON.stringify(bot.assets), bot.initial_capital, bot.cash, bot.strategy, bot.tp_pct ?? null, bot.breakeven ? 1 : 0, bot.no_trailing ? 1 : 0, bot.no_cooldown ? 1 : 0, bot.status, now, now)
     saveState(bot.id, newBotState(bot.cash, barIndex(live)), live)
     const fx = newFx()
     fx.events.push({ ts: now, kind: 'created', symbol: null, detail: `universe ${bot.assets.length} asset(s) capital ${bot.cash}` })
     if (bot.status === 'active') {
-      const names = Object.values(strategyCatalog())
-      const strategyLine = names.length ? `Strategies: ${names.join(', ')}` : 'No strategies registered (entry scanning idle)'
+      const strategyLine = `Strategy: ${M.strat(bot.strategy)}`
       fx.notes.push({ kind: 'lifecycle', text: M.msgLifecycle('🤖', 'BOT STARTED', bot, `Dynamic universe: ${bot.assets.length} asset(s)\nCapital ${M.fmt(bot.cash)} USDT · ${strategyLine}\nWhole cash per entry (the capital allocation is the risk budget)${bot.tp_pct ? `\nTake-profit: +${M.fmt(bot.tp_pct, 1)}% of entry capital` : ''}${bot.breakeven ? `\nStop-to-breakeven: on (+${M.fmt(P.risk.breakeven.atR, 1)}R -> net breakeven + ${M.fmt(P.risk.breakeven.bufferAtr, 2)} ATR)` : ''}${bot.no_trailing ? '\nTrailing: disabled (stop stays at the initial level; the breakeven floor still applies when on)' : ''}${bot.no_cooldown ? '\nCooldown: disabled' : ''}`) })
     }
     writeFx(bot.id, fx)
@@ -280,6 +294,15 @@ export function updateBot(id: string, u: UpdateInput, free?: number) {
       assertAllocatable(free, u.capital - bot.initial_capital, `capital increase of ${bot.name}`)
     }
     if (u.name) bot.name = u.name
+    if (u.strategy !== undefined) {
+      const sid = u.strategy.trim()
+      if (!getStrategy(sid)) throw new HttpError(400, 'validation_failed', [{ path: 'strategy', message: `unknown strategy "${sid}"` }])
+      if (sid !== bot.strategy) {
+        bot.strategy = sid
+        const { st, last } = loadState(id)
+        if (st.pending?.kind === 'entry') { st.pending = null; saveState(id, st, last) } // never fill an old strategy's entry
+      }
+    }
     if (u.takeProfitPct !== undefined) {
       bot.tp_pct = u.takeProfitPct != null && u.takeProfitPct > 0 ? u.takeProfitPct : null
     }
@@ -354,6 +377,7 @@ export function botView(b: BotRow) {
     : pos.maxUnrealizedR >= P.risk.breakeven.atR))
   return {
     id: b.id, name: b.name, mode: 'universe', assets: b.assets, status: b.status,
+    strategy: b.strategy, strategyName: strategyName(b.strategy),
     takeProfitPct: b.tp_pct, takeProfitPrice: tpPx,
     breakeven: b.breakeven, breakevenArmed: beArmed, noTrailing: b.no_trailing, noCooldown: b.no_cooldown,
     initialCapital: b.initial_capital, cash: b.cash, equity, lastPrice: px, realizedPnl: realized.p, closedTrades: realized.n,

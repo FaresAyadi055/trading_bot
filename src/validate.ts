@@ -37,13 +37,23 @@ function takeProfitPct(v: unknown, issues: Issue[], path = 'takeProfitPct'): num
   return v
 }
 
-export interface CreateInput { name?: string; capital: number; active?: boolean; takeProfitPct?: number; breakeven?: boolean; noTrailing?: boolean; noCooldown?: boolean }
+/** Registered strategy id; the registry membership is checked by the bot layer. */
+function strategyId(v: unknown, issues: Issue[]): string | undefined {
+  if (typeof v !== 'string' || !v.trim() || v.trim().length > 64) {
+    issues.push({ path: 'strategy', message: 'must be a registered strategy id' })
+    return
+  }
+  return v.trim()
+}
+
+export interface CreateInput { name?: string; capital: number; strategy?: string; active?: boolean; takeProfitPct?: number; breakeven?: boolean; noTrailing?: boolean; noCooldown?: boolean }
 export function parseCreate(b: unknown): CreateInput {
   const issues: Issue[] = []
   if (!isObj(b)) return invalid([{ path: '', message: 'body must be a JSON object' }])
   const out: Partial<CreateInput> = {}
   if (b.name !== undefined) out.name = name(b.name, issues)
   if (b.capital === undefined) issues.push({ path: 'capital', message: 'required' }); else out.capital = capital(b.capital, issues)
+  if (b.strategy !== undefined) out.strategy = strategyId(b.strategy, issues)
   if (b.active !== undefined) { if (typeof b.active !== 'boolean') issues.push({ path: 'active', message: 'must be a boolean' }); else out.active = b.active }
   if (b.breakeven !== undefined) { if (typeof b.breakeven !== 'boolean') issues.push({ path: 'breakeven', message: 'must be a boolean' }); else out.breakeven = b.breakeven }
   if (b.noTrailing !== undefined) { if (typeof b.noTrailing !== 'boolean') issues.push({ path: 'noTrailing', message: 'must be a boolean' }); else out.noTrailing = b.noTrailing }
@@ -53,13 +63,14 @@ export function parseCreate(b: unknown): CreateInput {
   return out as CreateInput
 }
 
-export interface UpdateInput { name?: string; capital?: number; takeProfitPct?: number | null; breakeven?: boolean; noTrailing?: boolean; noCooldown?: boolean }
+export interface UpdateInput { name?: string; capital?: number; strategy?: string; takeProfitPct?: number | null; breakeven?: boolean; noTrailing?: boolean; noCooldown?: boolean }
 export function parseUpdate(b: unknown): UpdateInput {
   const issues: Issue[] = []
   if (!isObj(b)) return invalid([{ path: '', message: 'body must be a JSON object' }])
   const out: UpdateInput = {}
   if (b.name !== undefined) out.name = name(b.name, issues)
   if (b.capital !== undefined) out.capital = capital(b.capital, issues)
+  if (b.strategy !== undefined) out.strategy = strategyId(b.strategy, issues)
   if (b.breakeven !== undefined) { if (typeof b.breakeven !== 'boolean') issues.push({ path: 'breakeven', message: 'must be a boolean' }); else out.breakeven = b.breakeven }
   if (b.noTrailing !== undefined) { if (typeof b.noTrailing !== 'boolean') issues.push({ path: 'noTrailing', message: 'must be a boolean' }); else out.noTrailing = b.noTrailing }
   if (b.noCooldown !== undefined) { if (typeof b.noCooldown !== 'boolean') issues.push({ path: 'noCooldown', message: 'must be a boolean' }); else out.noCooldown = b.noCooldown }

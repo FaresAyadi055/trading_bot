@@ -5,7 +5,7 @@ import { newBotState, newDay } from './engine'
 import { barIndex } from './time'
 import type { BotState, Position } from './types'
 
-export const SCHEMA_VERSION = 17
+export const SCHEMA_VERSION = 18
 
 export function migrate(db: Database, from: number): void {
   if (from < 2) v1ToV2(db)
@@ -24,6 +24,7 @@ export function migrate(db: Database, from: number): void {
   if (from < 15) v14ToV15(db)
   if (from < 16) v15ToV16(db)
   if (from < 17) v16ToV17(db)
+  if (from < 18) v17ToV18(db)
   db.query("INSERT INTO meta(key,value) VALUES('schema_version',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value").run(String(SCHEMA_VERSION))
 }
 
@@ -275,4 +276,13 @@ function v16ToV17(db: Database) {
     }
     db.exec('DELETE FROM symbol_features')
   })()
+}
+
+/**
+ * v18 (per-bot strategy selection): a bot runs one registered strategy, chosen in the create/edit dialog. Existing
+ * bots default to `donchian`; removed ids keep rendering in history and still manage their open positions.
+ */
+function v17ToV18(db: Database) {
+  const has = db.query("SELECT 1 FROM pragma_table_info('bots') WHERE name='strategy'").get()
+  if (!has) db.exec("ALTER TABLE bots ADD COLUMN strategy TEXT NOT NULL DEFAULT 'donchian'")
 }

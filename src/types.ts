@@ -33,6 +33,10 @@ export interface PendingOrder {
   queuedBar: number        // absolute bar index of the decision bar
   // entry only (frozen at the signal bar)
   score?: number; atr?: number; stopAtr?: number; slip?: number
+  /** Buy-stop trigger. Without it the entry fills at the next bar open. */
+  trigger?: number
+  /** Last bar index on which the trigger may fill (inclusive). */
+  expiresBar?: number
 }
 
 /** Per-day (BARS_PER_DAY bars) accumulator, flushed into the Telegram daily summary and then reset. */
@@ -66,6 +70,8 @@ export interface BotRow {
   assets: Symbol[]                          // snapshot of the dynamic universe (plus a held symbol)
   initial_capital: number
   cash: number
+  /** The strategy this bot evaluates for entries (see src/strategies). Open positions are managed regardless. */
+  strategy: StrategyId
   /** Optional take-profit threshold as a percentage of the entry capital (e.g. 20 = +20%); null/0 = off. */
   tp_pct: number | null
   /** Optional: once maxUnrealizedR reaches P.risk.breakeven.atR, floor both stops at net breakeven + the ATR buffer. */

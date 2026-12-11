@@ -1,4 +1,4 @@
--- LOCKED DATABASE SCHEMA (version 17) -- bun:sqlite
+-- LOCKED DATABASE SCHEMA (version 18) -- bun:sqlite
 -- Applied idempotently at startup (src/schema.ts). Do not change without a migration (src/migrate.ts).
 -- v1 -> v2 (strategy rewrite: Donchian + VCEB spec, any Binance USDT asset):
 --   + bot_state       one account/position/regime state row per bot (replaces bot_asset_state)
@@ -46,6 +46,8 @@
 --   - bots.score_tolerance_pct   the score gate belonged to the retired built-in strategy
 --   - bot_state registry/degradation fields (regime, frozenUntil, rHistory) are stripped; pending ENTRY orders are
 --     dropped because no strategy is registered. Open positions keep their stops and are managed normally.
+-- v17 -> v18 (per-bot strategy selection):
+--   + bots.strategy   registered strategy id chosen in the create/edit dialog (existing bots default to 'donchian')
 -- Scaling tables: bots, bot_state (1 row / bot), transactions, events (capped per bot).
 -- Every bot-owned table references bots(id) ON DELETE CASCADE, so deleting a bot removes its footprint.
 -- Exception: notifications is a transient outbox (rows are deleted once delivered or after 24h).
@@ -83,6 +85,7 @@ CREATE TABLE IF NOT EXISTS bots (
   assets          TEXT    NOT NULL,     -- JSON array of symbols: the dynamic universe snapshot (plus a held symbol)
   initial_capital REAL    NOT NULL,     -- USDT capital base (changed by capital updates)
   cash            REAL    NOT NULL,     -- free USDT
+  strategy        TEXT    NOT NULL DEFAULT 'donchian', -- registered strategy id (see src/strategies)
   tp_pct          REAL,                       -- optional take-profit threshold in % of entry capital (NULL/0 = off)
   breakeven       INTEGER NOT NULL DEFAULT 0, -- 1 = floor both stops at net breakeven after 0.5R of unrealized profit
   no_cooldown     INTEGER NOT NULL DEFAULT 0, -- 1 = skip the post-exit cooldown (entries are not blocked after a loss)
@@ -177,4 +180,4 @@ CREATE TABLE IF NOT EXISTS paper_orders (
   created_at INTEGER NOT NULL
 ) WITHOUT ROWID;
 
-INSERT OR IGNORE INTO meta (key, value) VALUES ('schema_version', '17');
+INSERT OR IGNORE INTO meta (key, value) VALUES ('schema_version', '18');

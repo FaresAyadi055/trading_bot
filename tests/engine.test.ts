@@ -6,7 +6,7 @@ process.env.ACCESS_TOKEN = 'test-token'
 process.env.TELEGRAM_BOT_TOKEN = 'x'
 process.env.TELEGRAM_CHAT_ID = '1'
 
-import { BAR_MS } from '../src/time'
+import { BAR_MS, barIndex } from '../src/time'
 const BAR = BAR_MS
 // closed candles ending ~now so "fresh" notifications fire
 const END = Math.floor(Date.now() / BAR) * BAR - BAR
@@ -77,6 +77,9 @@ test('validation: hand-written parsing, capital and universe config', () => {
   expect(m.v.parseCreate({ capital: 100, noCooldown: true }).noCooldown).toBe(true)
   expect(m.v.parseUpdate({ noTrailing: false }).noTrailing).toBe(false)
   expect(m.v.parseUpdate({ noCooldown: false }).noCooldown).toBe(false)
+  expect(m.v.parseCreate({ capital: 100, strategy: '  donchian  ' }).strategy).toBe('donchian')
+  expect(m.v.parseUpdate({ strategy: 'bollinger-squeeze' }).strategy).toBe('bollinger-squeeze')
+  expect(() => m.v.parseCreate({ capital: 100, strategy: '' })).toThrow()
   expect(() => m.v.parseCreate({ capital: 100, breakeven: 'yes' })).toThrow()
   expect(() => m.v.parseCreate({ capital: 100, noTrailing: 'yes' })).toThrow()
   expect(() => m.v.parseCreate({ capital: 100, noCooldown: 'yes' })).toThrow()
@@ -361,7 +364,7 @@ test('cooldown override: no_cooldown skips the post-exit pause and releases an a
     expect(st.cooldown).toBe(noCooldown ? 0 : 12)
   }
   // an already-running cooldown is ignored by the scan, so the next signal can enter immediately
-  const bot: any = { id: 'nc2', name: 'nc2', assets: ['XUSDT'], initial_capital: 1000, cash: 1000, no_cooldown: true, status: 'active', pending_action: [] }
+  const bot: any = { id: 'nc2', name: 'nc2', assets: ['XUSDT'], initial_capital: 1000, cash: 1000, no_cooldown: true, strategy: 'demo', status: 'active', pending_action: [] }
   const st = m.engine.newBotState(1000)
   st.cooldown = 5
   const row = {
@@ -438,7 +441,7 @@ test('any asset: a registered strategy buys, logs strategy + notifications, idem
   select(['PEPEUSDT'])
   const off = m.strategies.registerStrategy(demoStrategy)
   try {
-    const bot = m.bots.createBot({ name: 't', capital: 1000 })
+    const bot = m.bots.createBot({ name: 't', capital: 1000, strategy: 'demo' })
     expect(bot.assets).toEqual(['PEPEUSDT'])
     const cs = candles(520, 470)
     m.runner.upsertCandles('PEPEUSDT', cs.slice(0, 251))
@@ -544,14 +547,14 @@ test('daily summary: built after the last bar of the UTC day, resets the day acc
   m.bots.deleteBot(bot.id, 'now')
 })
 
-test('no registered strategies: a flat bot scans but queues nothing', async () => {
+test('an unknown bot strategy: a flat bot scans but queues nothing', async () => {
   const { stepBot, newBotState } = await import('../src/engine')
   const { newFx } = await import('../src/types')
   const row = {
     symbol: 'XUSDT', t: END, open: 100, high: 105, low: 99, close: 104, volume: 500, ema200: 90, atr14: 2,
     volRatio: 1.3, persistenceEr: 0.2, relReturn: 0.1, atrPctPctl: 0.5, volumeUsdMedian: 1e9, dataOk: true,
   }
-  const bot: any = { id: 'ns', name: 'none', assets: ['XUSDT'], initial_capital: 1000, cash: 1000, status: 'active', pending_action: [] }
+  const bot: any = { id: 'ns', name: 'none', assets: ['XUSDT'], initial_capital: 1000, cash: 1000, strategy: 'retired', status: 'active', pending_action: [] }
   const st = newBotState(1000)
   const fx = newFx()
   stepBot(bot, st, new Map([['XUSDT', row]]), END, fx, { now: Date.now(), fresh: true })
@@ -568,7 +571,7 @@ test('blocked trades: cooldown is reported once with the registered strategy nam
     volRatio: 1.3, persistenceEr: 0.2, relReturn: 0.1, atrPctPctl: 0.5, volumeUsdMedian: 1e9,
     dataOk: true, ...o,
   })
-  const bot: any = { id: 'bb', name: 'blk', assets: ['XUSDT'], initial_capital: 1000, cash: 1000, status: 'active', pending_action: [] }
+  const bot: any = { id: 'bb', name: 'blk', assets: ['XUSDT'], initial_capital: 1000, cash: 1000, strategy: 'demo', status: 'active', pending_action: [] }
   const off = m.strategies.registerStrategy(demoStrategy)
   try {
     const st = newBotState(1000); st.cooldown = 5
@@ -592,4 +595,78 @@ test('blocked trades: cooldown is reported once with the registered strategy nam
   } finally {
     off()
   }
+})
+
+test('buy-stop entries: fill when the trigger is crossed and expire after the valid bars', async () => {
+  const { stepBot, newBotState } = await import('../src/engine')
+  const { newFx } = await import('../src/types')
+  const bar = (offset: number, over: any = {}) => ({
+    symbol: 'XUSDT', t: END + offset * BAR, open: 100, high: 101, low: 99, close: 100, volume: 1, ema200: 90,
+    atr14: 1, volRatio: 2, persistenceEr: 0.8, relReturn: 0.1, atrPctPctl: 0.5, volumeUsdMedian: 1e9,
+    dataOk: true, ...over,
+  })
+  const make = () => {
+    let armed = true
+    return {
+      id: 'trigger', name: 'Trigger',
+      evaluate: ({ row }: any) => {
+        if (!row.dataOk || !armed) return null
+        armed = false
+        return { score: 1, entry: { trigger: row.high + 1, validBars: 2 } }
+      },
+    }
+  }
+  const bot: any = { id: 'bs', name: 'bs', assets: ['XUSDT'], initial_capital: 1000, cash: 1000, strategy: 'trigger', status: 'active', pending_action: [] }
+
+  // The trigger (high + 1) is crossed on the second valid bar: fill at max(open, trigger).
+  const offFill = m.strategies.registerStrategy(make())
+  try {
+    const st = newBotState(1000)
+    stepBot(bot, st, new Map([['XUSDT', bar(0, { high: 105, close: 104 })]]), END, newFx(), { now: Date.now(), fresh: true })
+    expect(st.pending).toMatchObject({ kind: 'entry', trigger: 106, expiresBar: barIndex(END) + 2 })
+    stepBot(bot, st, new Map([['XUSDT', bar(1, { open: 104, high: 105.5, close: 105 })]]), END + BAR, newFx(), { now: Date.now(), fresh: true })
+    expect(st.pending).not.toBeNull() // not reached yet
+    stepBot(bot, st, new Map([['XUSDT', bar(2, { open: 104, high: 106.5, low: 105.5, close: 106 })]]), END + 2 * BAR, newFx(), { now: Date.now(), fresh: true })
+    expect(st.pending).toBeNull()
+    expect(st.position).not.toBeNull()
+    expect(st.position!.entryFill).toBeGreaterThan(106)
+    expect(st.position!.entryFill).toBeLessThan(106.5)
+  } finally { offFill() }
+
+  // A trigger never reached expires after the second valid bar (no entry).
+  const offExpire = m.strategies.registerStrategy(make())
+  try {
+    const st = newBotState(1000)
+    stepBot(bot, st, new Map([['XUSDT', bar(0, { high: 105, close: 104 })]]), END, newFx(), { now: Date.now(), fresh: true })
+    stepBot(bot, st, new Map([['XUSDT', bar(1, { open: 104, high: 105.5, close: 105 })]]), END + BAR, newFx(), { now: Date.now(), fresh: true })
+    stepBot(bot, st, new Map([['XUSDT', bar(2, { open: 104, high: 105.9, close: 105 })]]), END + 2 * BAR, newFx(), { now: Date.now(), fresh: true })
+    expect(st.pending).not.toBeNull() // still the last valid bar
+    const fx = newFx()
+    stepBot(bot, st, new Map([['XUSDT', bar(3, { open: 104, high: 105.9, close: 105 })]]), END + 3 * BAR, fx, { now: Date.now(), fresh: true })
+    expect(st.pending).toBeNull()
+    expect(st.position).toBeNull()
+    expect(fx.events.some((e: any) => e.kind === 'entry_rejected' && /expiry/.test(e.detail))).toBe(true)
+  } finally { offExpire() }
+})
+
+test('market strategies pull BTCUSDT even when it is not in the selected universe', () => {
+  for (const b of m.bots.listBots()) m.bots.deleteBot(b.id, 'now')
+  select(['AAAUSDT'])
+  const b = m.bots.createBot({ name: 'bb', capital: 500, strategy: 'bollinger-squeeze' })
+  expect(b.assets).toEqual(['AAAUSDT'])
+  expect(m.bots.neededSymbols()).toEqual(['AAAUSDT', 'BTCUSDT'])
+  expect([...m.bots.referencedSymbols()].sort()).toEqual(['AAAUSDT', 'BTCUSDT'])
+  // the Donchian default does not need the market context
+  m.bots.updateBot(b.id, { strategy: 'donchian' }, 1000)
+  expect(m.bots.neededSymbols()).toEqual(['AAAUSDT'])
+  m.bots.deleteBot(b.id, 'now')
+})
+
+test('strategy selection: unknown ids are rejected on create and update', () => {
+  select(['AAAUSDT'])
+  expect(() => m.bots.createBot({ name: 'bad', capital: 100, strategy: 'nope' })).toThrow(/validation_failed/)
+  const b = m.bots.createBot({ name: 'ok', capital: 100, strategy: 'bollinger-reclaim' })
+  expect(b.strategy).toBe('bollinger-reclaim')
+  expect(() => m.bots.updateBot(b.id, { strategy: 'nope' }, 1000)).toThrow(/validation_failed/)
+  m.bots.deleteBot(b.id, 'now')
 })

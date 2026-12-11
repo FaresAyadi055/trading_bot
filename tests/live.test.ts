@@ -37,7 +37,7 @@ beforeEach(() => {
 afterEach(() => offTestStrategy())
 
 const create = async (capital: number, assets = ['BTCUSDT']) => {
-  const b = m.bots.createBot({ name: 't', capital }, await m.cap.fetchFree())
+  const b = m.bots.createBot({ name: 't', capital, strategy: 'A' }, await m.cap.fetchFree())
   b.assets = assets; m.bots.saveBot(b) // bypass the dynamic universe: these tests drive the execution layer directly
   return b
 }
@@ -188,7 +188,7 @@ test('stop monitor: resting hard stop fills on the exchange and books real P/L; 
 })
 
 test('take-profit: the 15s monitor sells the position once the price reaches the net target', async () => {
-  const bot = m.bots.createBot({ name: 'tp', capital: 1000, takeProfitPct: 20 }, await m.cap.fetchFree())
+  const bot = m.bots.createBot({ name: 'tp', capital: 1000, takeProfitPct: 20, strategy: 'A' }, await m.cap.fetchFree())
   bot.assets = ['BTCUSDT']; m.bots.saveBot(bot)
   pendingEntry(bot.id)
   await m.live.executeBot(bot.id, T())
@@ -473,4 +473,36 @@ test('pipeline: engine decides bar by bar, real orders are placed at the open, b
     expect(ex.free.PEPE ?? 0).toBeCloseTo(0, 8)
   } else expect(st.position.qty).toBeCloseTo(ex.free.PEPE, 8)
   expect((await m.cap.snapshot(true)).ok).toBe(true)
+})
+
+test('live buy-stop: waits below the trigger, buys once it is reached, and expires afterwards', async () => {
+  const bot = await create(500)
+  const now = T()
+  const t = m.time.barOpen(now)
+  const cur = m.time.barIndex(t)
+  const { st, last } = m.bots.loadState(bot.id)
+  st.pending = { kind: 'entry', symbol: 'BTCUSDT', strategy: 'A', queuedBar: cur - 1, score: 0.7, atr: 2, stopAtr: 3, trigger: 105, expiresBar: cur + 1 }
+  m.bots.saveState(bot.id, st, last)
+
+  ex.price.BTCUSDT = 104
+  await m.live.executeBot(bot.id, now)
+  expect(ex.calls.filter((c: any) => c.op === 'buy').length).toBe(0)
+  expect(m.bots.loadState(bot.id).st.pending).not.toBeNull() // still waiting
+
+  ex.price.BTCUSDT = 105
+  await m.live.executeBot(bot.id, now)
+  expect(ex.calls.filter((c: any) => c.op === 'buy').length).toBe(1)
+  expect(m.bots.loadState(bot.id).st.position).not.toBeNull()
+  expect(m.bots.loadState(bot.id).st.pending).toBeNull()
+
+  const stale = await create(500)
+  const { st: s2, last: l2 } = m.bots.loadState(stale.id)
+  s2.pending = { kind: 'entry', symbol: 'ETHUSDT', strategy: 'A', queuedBar: cur - 2, score: 0.7, atr: 2, stopAtr: 3, trigger: 60, expiresBar: cur - 1 }
+  m.bots.saveState(stale.id, s2, l2)
+  ex.price.ETHUSDT = 100 // above the trigger, but the order expired
+  await m.live.executeBot(stale.id, now)
+  expect(m.bots.loadState(stale.id).st.pending).toBeNull()
+  expect(m.bots.loadState(stale.id).st.position).toBeNull()
+  expect(ex.calls.filter((c: any) => c.op === 'buy' && c.symbol === 'ETHUSDT').length).toBe(0)
+  m.db.query('DELETE FROM bots').run() // leave no open position behind for the next test file (no force-close price)
 })

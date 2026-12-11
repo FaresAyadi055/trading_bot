@@ -40,3 +40,18 @@ test('volumeUsdMedian uses 30 complete 1h days (720 bars), not the old 180-bar 4
   expect(Number.isFinite(s.volumeUsdMedian[719])).toBe(true)
   expect(Number.isFinite(s.volumeUsdMedian[799])).toBe(true)
 })
+
+test('Bollinger, EMA50, volume-ratio and Donchian features are index-aligned', () => {
+  const s = buildSeries(candles(500))
+  const i = 499
+  const mid = s.c.slice(i - 19, i + 1).reduce((a, x) => a + x, 0) / 20
+  expect(s.bbMid[i]).toBeCloseTo(mid, 10)
+  expect(s.bbUpper[i]).toBeGreaterThan(s.bbMid[i]!)
+  expect(s.bbLower[i]).toBeLessThan(s.bbMid[i]!)
+  expect(s.pctB[i]).toBeCloseTo((s.c[i]! - s.bbLower[i]!) / (s.bbUpper[i]! - s.bbLower[i]!), 12)
+  expect(s.bbBw[i]).toBeCloseTo((s.bbUpper[i]! - s.bbLower[i]!) / s.bbMid[i]!, 12)
+  expect(Number.isFinite(s.bbBwPct[i])).toBe(true)
+  expect(s.ema50[i]).toBeGreaterThan(0)
+  expect(s.volRel24[i]).toBeCloseTo(s.v[i]! / s.volMed24[i]!, 12)
+  expect(s.donchianHigh40[i]).toBeCloseTo(Math.max(...s.h.slice(i - 40, i)), 12)
+})

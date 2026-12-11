@@ -20,6 +20,42 @@ export function atr(h: number[], l: number[], c: number[], n: number): number[] 
   return ewm(tr, 1 / n, n)
 }
 
+/** max(high[i-n..i-1]); current bar excluded. Monotonic deque: O(n), important on a Pi Zero. */
+export function donchian(h: number[], n: number): number[] {
+  const out = nanArr(h.length)
+  const dq: number[] = []
+  let head = 0
+  for (let i = 0; i < h.length; i++) {
+    const add = i - 1
+    if (add >= 0) {
+      while (dq.length > head && h[dq[dq.length - 1]!]! <= h[add]!) dq.pop()
+      dq.push(add)
+    }
+    while (dq.length > head && dq[head]! < i - n) head++
+    if (i >= n) out[i] = h[dq[head]!]!
+    if (head > 256 && head * 2 > dq.length) { dq.splice(0, head); head = 0 }
+  }
+  return out
+}
+
+/** min(low[i-n..i-1]); current bar excluded. Mirror of `donchian` for the lower channel. */
+export function donchianLow(l: number[], n: number): number[] {
+  const out = nanArr(l.length)
+  const dq: number[] = []
+  let head = 0
+  for (let i = 0; i < l.length; i++) {
+    const add = i - 1
+    if (add >= 0) {
+      while (dq.length > head && l[dq[dq.length - 1]!]! >= l[add]!) dq.pop()
+      dq.push(add)
+    }
+    while (dq.length > head && dq[head]! < i - n) head++
+    if (i >= n) out[i] = l[dq[head]!]!
+    if (head > 256 && head * 2 > dq.length) { dq.splice(0, head); head = 0 }
+  }
+  return out
+}
+
 /** Rolling mean over the window ending at i (inclusive). */
 export function sma(x: number[], n: number): number[] {
   const out = nanArr(x.length)
@@ -73,6 +109,27 @@ export function rollingQuantile(x: number[], n: number, q: number): number[] {
 /** Rolling median over the window ending at i (inclusive); NaN unless the full window is finite. */
 export function rollingMedian(x: number[], n: number): number[] {
   return rollingQuantile(x, n, 0.5)
+}
+
+/**
+ * Percentile rank (0..100) of the current value within the `n` values ending at i (inclusive):
+ * share of the window that is <= x[i]. NaN unless the full window is finite.
+ */
+export function rollingRankPct(x: number[], n: number): number[] {
+  const out = nanArr(x.length)
+  for (let i = n - 1; i < x.length; i++) {
+    const cur = x[i]!
+    if (!Number.isFinite(cur)) continue
+    let cnt = 0, fin = 0
+    for (let j = i - n + 1; j <= i; j++) {
+      const v = x[j]!
+      if (!Number.isFinite(v)) continue
+      fin++
+      if (v <= cur) cnt++
+    }
+    if (fin === n) out[i] = (cnt / n) * 100
+  }
+  return out
 }
 
 export const shift = (x: number[], k: number): number[] => x.map((_, i) => (i - k >= 0 ? x[i - k]! : NaN))

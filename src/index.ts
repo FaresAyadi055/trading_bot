@@ -42,15 +42,16 @@ function syncWorker(force = false) {
     type: 'config', base: config.dataBase, delay: config.fetchDelayMs, tagsUrl: config.universeTagsUrl,
     symbols: workerSymbols(), force,
   })
-  syncPriceFeed() // the 1s websocket follows open positions only
+  syncPriceFeed() // the 1s websocket follows open positions and pending buy-stop triggers
 }
-/** Symbols with an open position: the 1s feed is only needed while a bot is actually in a trade. */
+/** Symbols needing the 1s feed: open positions plus pending buy-stop triggers. */
 function heldSymbols(): string[] {
   const out = new Set<string>()
   for (const b of listBots()) {
     if (b.status !== 'active') continue
     const { st } = loadState(b.id)
     if (st.position) out.add(st.position.symbol)
+    else if (st.pending?.kind === 'entry' && st.pending.trigger != null) out.add(st.pending.symbol)
   }
   return [...out].sort()
 }

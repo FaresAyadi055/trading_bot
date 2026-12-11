@@ -1,9 +1,10 @@
 # Lightweight Binance spot trading bot (live version)
 
 Trades **pluggable strategies** (see `src/strategies`) on 1-hour Binance spot candles with **real orders and a resting
-stop-loss on the exchange**. This build registers **none**, so bots only manage open positions (stop / trail /
-take-profit) and queue no new entries. REST for candles/universe, plus a 1s websocket price feed while a position is
-open (stop / take-profit triggers), state / persistence / transaction logs in `bun:sqlite`, a native `Bun.serve` API
+stop-loss on the exchange**. Every bot runs **one selected strategy**: the restored Donchian-40 breakout, a Bollinger
+squeeze breakout (buy-stop entry) or a Bollinger spike-and-reclaim (mean reversion). REST for candles/universe, plus a
+1s websocket price feed while a position or buy-stop trigger is live, state / persistence / transaction logs in
+`bun:sqlite`, a native `Bun.serve` API
 (zero runtime dependencies) + a client-side rendered dashboard. Designed to run on a Raspberry Pi Zero 2W (about 35 MB
 RSS).
 
@@ -64,12 +65,24 @@ bun run smoke               # end-to-end: app + worker against a mock Binance an
   resolved before retrying.
 
 ## Strategies and dynamic universe
-- **Strategy plug-ins, none registered by default.** A strategy is a small pure module in `src/strategies` that
-  receives a feature row plus the visible universe and returns an entry signal (score, optional stop ATR, detail) or
-  `null`. The registry (`src/strategies/index.ts`) is empty in this build: the engine still scans every bar but queues
-  nothing, while open positions keep their stop / trail / take-profit management. To add one, create a file exporting a
-  `Strategy` and call `registerStrategy()`; to remove it, delete the registration (persisted trades keep the id and are
-  displayed with it).
+- **One strategy per bot.** A strategy is a small pure module in `src/strategies` that receives a feature row, the
+  visible universe and (optionally) the symbol/BTC series and returns an entry signal (score, optional stop ATR,
+  optional buy-stop trigger, detail) or `null`. The create/edit dialog lists the registered catalog
+  (`/api/status.strategies`), and the engine only scans the bot's selected strategy; open positions keep their stop /
+  trail / take-profit management even if that strategy is later unregistered. To add one, create a file exporting a
+  `Strategy` and call `registerStrategy()`; persisted trades keep the id and are displayed with it.
+- **Shipped strategies:**
+  - `donchian` — the old Donchian-40 / EMA200 breakout without the regime filter: close above the prior 40-bar high,
+    volume 1.5–5× its SMA20, not more than 2 ATR beyond the channel, cost gate, score ranked across the universe.
+  - `bollinger-squeeze` — a squeeze (band width ≤ 20th percentile of the last 120 bars at some point in the last 12),
+    then a close above the upper 20/2σ band with `volume ≥ 1.5×` its 24-bar median, not extended (>2.5 ATR from the mid
+    or >2.5 ATR bar range) and closing in the top 30% of the bar. Enters via a buy-stop at the trigger high + 1 bp,
+    valid for 2 bars.
+  - `bollinger-reclaim` — a high-volume flush (`volume ≥ 2×` median, band width ≥ 40th percentile) at least 0.25 ATR
+    below the lower band within the last 3 bars, then a green close back above the lower band with rising `%B`,
+    structure context (above EMA200 or a not-steeply-falling mid band) and at least 1R of room to the mid band.
+  - Both Bollinger strategies share a global BTC gate: BTC close above its EMA50, or BTC has not dropped more than
+    3 ATR from its 6-bar high. Their bots therefore pull `BTCUSDT` even when it is not in the trading universe.
 - **Shared position risk.** Every entry commits the bot's whole cash allocation (the allocation is the risk budget);
   the worst-case stop distance (initial/hard stop + 5× stop slippage) defines the loss the position can take. The
   engine always applies the 2 ATR initial/hard stop resting on the exchange, the 2 ATR close trail, the stagnation exit
@@ -93,10 +106,11 @@ bun run smoke               # end-to-end: app + worker against a mock Binance an
   `ticker/24hr` call for the whole market, and requests a single 722-bar 1h kline call per candidate (450 bars of history plus the 30 complete days of the median;
   the same candles give the exact 24h volume) for candidates that already passed the $1M/24h ticker pre-filter.
 - **Data is pulled only when needed.** An asset is fetched only if at least one *active* bot follows it. While a bot is
-  in a trade it needs only the asset it is trading. Stored candles of assets nobody references are purged.
+  in a trade it needs only the asset it is trading. A Bollinger-strategy bot also pulls `BTCUSDT` for its market gate;
+  stored candles of assets nobody references are purged.
 - **State always lives in SQLite**: positions, pending orders, cooldown, drawdown pause, rolling R, the daily
   accumulator and the last processed bar are committed atomically per bar. Schema upgrades run automatically
-  (`src/migrate.ts`, currently v17).
+  (`src/migrate.ts`, currently v18).
 - **Telegram notifications** (set `TELEGRAM_BOT_TOKEN` / `TELEGRAM_CHAT_ID`), each naming the bot and the strategy:
   entry signal queued, **BUY**, exit signal queued, **SELL** (P/L, R, reason), stop placed/tightened, bot lifecycle,
   failed orders with the Binance API error reason, failed functional API requests (candles, universe, balances,
@@ -221,7 +235,8 @@ The app refuses to start when `ACCESS_TOKEN` or `MODE` is missing, `MODE` is not
 credentials are absent. `MODE=test` never reads `BINANCE_API_KEY` / `BINANCE_API_SECRET`.
 
 ## Behaviour worth knowing
-- With no strategy registered a flat bot does nothing each bar; an open position is still managed normally.
+- A flat bot evaluates only its selected strategy each bar; if that strategy is unregistered it queues nothing, while an
+  open position is still managed normally.
 - A bar is evaluated once every asset the bot tracks has it (or 10 minutes after it closed, so a halted pair cannot stall
   a bot).
 - Every entry commits the bot's whole cash allocation; entries below the 10 USDT minimum notional are skipped.
@@ -233,7 +248,7 @@ credentials are absent. `MODE=test` never reads `BINANCE_API_KEY` / `BINANCE_API
   position stays managed (the sell is retried automatically).
 
 ## Documentation
-`AGENT.md` architecture and remaining tasks · `schema.sql` locked DB schema (v17) · `openapi.yml` HTTP API ·
+`AGENT.md` architecture and remaining tasks · `schema.sql` locked DB schema (v18) · `openapi.yml` HTTP API ·
 `bot/BOT_SPEC.md` universe and risk specification.
 
 ## Candle timeframe (1h)

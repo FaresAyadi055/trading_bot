@@ -76,4 +76,4 @@ export function slipFor(symbol: string, volumeUsdMedian: number): number {
 }
 
 /** Build/version tag shown by `/api/status` and the dashboard. */
-export const STRATEGY_VERSION = 'modular strategies · none registered'
+export const STRATEGY_VERSION = 'modular strategies · donchian, bollinger-squeeze, bollinger-reclaim'

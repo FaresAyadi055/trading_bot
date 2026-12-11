@@ -1,8 +1,8 @@
 # Binance spot trading bot — strategy, risk and universe specification
 
-Entry strategies are **pluggable modules** in `src/strategies`. This build registers none, so the bot manages open
-positions but scans no entries. Everything below (stops, trail, TP/SL, sizing, costs, universe) is shared by any
-strategy that is added later.
+Entry strategies are **pluggable modules** in `src/strategies`. Every bot runs one selected strategy (`donchian`,
+`bollinger-squeeze` or `bollinger-reclaim` by default); an unregistered id manages open positions but scans no
+entries. Everything below (stops, trail, TP/SL, sizing, costs, universe) is shared by every strategy.
 
 (All lengths below are in bars. The bot runs on 1h candles; a window covers 4× less wall-clock time than the same
 window on 4h candles. Re-validate before trading real funds.)

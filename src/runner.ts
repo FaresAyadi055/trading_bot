@@ -78,7 +78,10 @@ export function processBot(botId: string, getSeries: SeriesGetter, now = Date.no
     for (const sym of track) { const S = getSeries(sym); const i = S?.idx.get(next); if (S && i !== undefined) rows.set(sym, rowAt(sym, S, i)) }
     const fx = newFx()
     const fresh = next >= lastClosedBar(now) - BAR_MS // replayed history never raises alerts, only trades are reported
-    stepBot(bot, st, rows, next, fx, { now, fresh, live: rt.live })
+    const btc = getSeries(P.anchorSymbol)
+    const btcIdx = btc?.idx.get(next)
+    const market = btc && btcIdx !== undefined ? { series: btc, index: btcIdx } : null
+    stepBot(bot, st, rows, next, fx, { now, fresh, live: rt.live, series: getSeries, market })
     if (isDayEndBar(next)) {
       const text = buildDailySummary(bot, st, rows, getSeries, next, lastClose)
       if (fresh) fx.notes.push({ kind: 'daily', text })

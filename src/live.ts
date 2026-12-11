@@ -246,11 +246,18 @@ async function buyIn(botId: string, now: number) {
     rejectEntry(bot, st, fx, { now, fresh: true, live: true }, t, pend, why, reason)
     tx(() => { saveState(botId, st, last); writeFx(botId, fx) })
   }
-  if (now - (pend.queuedBar + 1) * BAR_MS > LIVE_BAR_MAX_AGE_MS) return drop('entry_expired', 'entry is older than the live window; dropped')
+  const curBar = barIndex(t)
+  if (pend.trigger != null) {
+    // Stop-entry: stay pending until the trigger is crossed, then buy at market. It expires after its valid bars.
+    if (pend.expiresBar != null && curBar > pend.expiresBar) return drop('entry_expired', 'trigger not reached before expiry; entry dropped')
+  } else if (now - (pend.queuedBar + 1) * BAR_MS > LIVE_BAR_MAX_AGE_MS) {
+    return drop('entry_expired', 'entry is older than the live window; dropped')
+  }
   const ex = getExchange()
   let ref: number
   try { ref = (await ex.prices([pend.symbol]))[pend.symbol]! } catch (e) { failure(botId, 'BUY', pend.symbol, e, now); return drop('exec_failed', `no price: ${errText(e)}`) }
   if (!(ref > 0)) return drop('exec_failed', `no price for ${pend.symbol}`)
+  if (pend.trigger != null && ref < pend.trigger) return // wait for the buy-stop level
 
   // capital guard on FRESH balances: the bots' cash must be fully backed by the account, and this order must fit
   let free: number
@@ -348,6 +355,10 @@ export async function monitorTick(now = Date.now()) {
   try {
     const held = listBots().map((b) => ({ b, st: loadState(b.id).st })).filter((x) => x.st.position)
     for (const x of held) if (x.st.exitNow || x.st.pending?.kind === 'exit') await executeBot(x.b.id, now).catch((e) => console.error('[live] retry', x.b.id, e))
+    // Stop-entry orders wait for their trigger; a flat bot has no resting order, so poll them on this tick too.
+    const waiting = listBots().map((b) => ({ b, st: loadState(b.id).st }))
+      .filter((x) => x.b.status === 'active' && !x.st.position && x.st.pending?.kind === 'entry' && x.st.pending.trigger != null && !busy.has(x.b.id))
+    for (const x of waiting) await executeBot(x.b.id, now).catch((e) => console.error('[live] entry', x.b.id, e))
     const open = held.map((x) => x.b.id).filter((id) => !busy.has(id))
     if (!open.length) return
 
@@ -389,7 +400,16 @@ export async function priceTick(now = Date.now()): Promise<boolean> {
       if (b.status !== 'active') continue
       const st = loadState(b.id).st
       const pos = st.position
-      if (!pos || st.exitNow || busy.has(b.id)) continue
+      if (busy.has(b.id)) continue
+      if (!pos) {
+        const pend = st.pending
+        if (pend?.kind === 'entry' && pend.trigger != null) {
+          const px = feed.price(pend.symbol)
+          if (px != null && px >= pend.trigger) { await executeBot(b.id, now).catch((e) => console.error('[live] trigger buy', b.id, e)); triggered = true }
+        }
+        continue
+      }
+      if (st.exitNow) continue
       const px = feed.price(pos.symbol)
       if (px == null || !(px > 0)) continue
       if (await exitIfCrossed(b.id, pos, px, now, '1s feed')) triggered = true

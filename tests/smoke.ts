@@ -59,6 +59,7 @@ const ok = (name: string, cond: boolean) => { console.log(cond ? 'PASS' : 'FAIL'
 ok('no auth -> 401', (await app.request('/api/bots')).status === 401)
 const c = await call('POST', '/api/bots', { name: 'smoke', capital: 1000 })
 ok('bot gets the dynamic universe', c.s === 201 && c.j.assets.join() === 'PEPEUSDT,DOGEUSDT')
+ok('bot gets the default strategy', c.j.strategy === 'donchian' && c.j.strategyName === 'Donchian 40')
 const uni = await call('GET', '/api/universe')
 ok('universe API lists the selection', uni.s === 200 && uni.j.selected.join() === 'PEPEUSDT,DOGEUSDT' && uni.j.maxAssets === 50)
 ok('universe max is configurable', (await call('PUT', '/api/universe/config', { maxAssets: 25 })).j.maxAssets === 25)
@@ -66,7 +67,8 @@ ok('invalid universe max -> 400', (await call('PUT', '/api/universe/config', { m
 await Bun.sleep(1500)
 let st = (await call('GET', '/api/status')).j
 ok('only the universe symbols were pulled', [...new Set(asks)].sort().join() === 'DOGEUSDT,PEPEUSDT')
-ok('status lists pulled symbols', st.symbolsPulled.join() === 'DOGEUSDT,PEPEUSDT' && Object.keys(st.strategies).length === 0)
+ok('status lists pulled symbols and the strategy catalog', st.symbolsPulled.join() === 'DOGEUSDT,PEPEUSDT'
+  && Object.keys(st.strategies).sort().join() === 'bollinger-reclaim,bollinger-squeeze,donchian')
 ok('market features exist only for pulled symbols', (await call('GET', '/api/market')).j.map((m: any) => m.symbol).sort().join() === 'DOGEUSDT,PEPEUSDT')
 ok('capital (flat)', (await call('PATCH', `/api/bots/${c.j.id}`, { capital: 2000 })).j.cash === 2000)
 ok('deactivate now', (await call('POST', `/api/bots/${c.j.id}/deactivate`, { when: 'now' })).j.status === 'inactive')

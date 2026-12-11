@@ -7,7 +7,6 @@ import { P } from './params'
 import { newDay } from './engine'
 import { barIndex } from './time'
 import { universeFunnel, universeRows } from './universe_store'
-import { strategies } from './strategies'
 import type { BotRow, BotState } from './types'
 
 interface Stat { symbol: string; chg: number; range: number; quoteVol: number; above: boolean | null }
@@ -58,7 +57,7 @@ export function buildDailySummary(bot: BotRow, st: BotState, rows: Map<string, R
   const lossWindowLabel = `${Number((P.lossWindowBars * BAR_MS / HOUR_MS).toFixed(1))}h` // rolling-loss window, in wall-clock hours
   const position = pos
     ? `holding ${pos.symbol} · ${M.strat(pos.strategy)} · ${M.fmt(pos.qty, 6)} @ ${M.px(pos.entryFill)} · ${M.sgn(((holdPx! - pos.entryFill) / pos.entryFill) * 100)}% · stop ${M.px(pos.stop)}`
-    : st.pending ? `${st.pending.kind} order queued for ${st.pending.symbol} (${M.strat(st.pending.strategy)})` : `flat${strategies().length ? '' : ' (no strategies registered)'}`
+    : st.pending ? `${st.pending.kind} order queued for ${st.pending.symbol} (${M.strat(st.pending.strategy)})` : 'flat'
 
   const d = st.day
   const actions = d.lines.length ? d.lines.map((l) => `• ${l}`).join('\n') : '• no trades or signals today'

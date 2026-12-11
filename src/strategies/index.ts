@@ -1,14 +1,17 @@
-// Strategy registry. The system ships with no strategies registered, so bots only manage open positions
-// (stop-loss / take-profit) and never scan for new entries until a strategy is added.
+// Strategy registry. A bot runs exactly one registered strategy, chosen when it is created/edited.
 //
 // To add a strategy:
 //   1. create `src/strategies/my-strategy.ts` exporting a `Strategy` object;
 //   2. import it here and call `registerStrategy(myStrategy)`.
 //
-// To remove it, delete the import/registration (or call `unregisterStrategy('my-strategy')`).
+// To remove it, delete the import/registration (or call `unregisterStrategy('my-strategy')`). Persisted positions
+// and trades keep the id, so the dashboard still names them even after the strategy is removed.
 import type { Strategy } from './types'
+import { donchianStrategy } from './donchian'
+import { bollingerSqueezeStrategy } from './bollinger-squeeze'
+import { bollingerReclaimStrategy } from './bollinger-reclaim'
 
-export type { Strategy, StrategyContext, StrategySignal, BlockReason, Blocked, StrategyPick } from './types'
+export type { Strategy, StrategyContext, StrategySignal, StrategyEntry, MarketContext, BlockReason, Blocked, StrategyPick } from './types'
 
 const registry = new Map<string, Strategy>()
 
@@ -46,3 +49,5 @@ export function strategyName(id: string | null | undefined): string | undefined 
 export function strategyCatalog(): Record<string, string> {
   return Object.fromEntries(strategies().map((s) => [s.id, s.name]))
 }
+
+registerStrategies([donchianStrategy, bollingerSqueezeStrategy, bollingerReclaimStrategy])

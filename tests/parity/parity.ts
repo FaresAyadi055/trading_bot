@@ -1,6 +1,6 @@
 // @ts-nocheck
 // LEGACY: the Python reference under this directory implements the retired A+C strategy (Donchian + VCEB).
-// Strategies are pluggable modules now (none registered), so this harness is kept for history but no longer runs.
+// Strategies are pluggable modules now, so this Python-reference harness is kept for history but no longer runs.
 console.log('parity: the Python reference implements the retired A+C strategy; nothing to compare (modular build).')
 process.exit(0)
 // Parity check: the TypeScript engine vs the Python reference of BOT_SPEC §12, trade for trade.
